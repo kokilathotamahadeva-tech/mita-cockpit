@@ -6,6 +6,7 @@ import {
   TMP_LOGIN_DIR,
   getCodexHome,
   getClaudeHome,
+  getLiveCliDiskIdentity,
   getPlatformDef,
   getRawAccount,
   listRawAccounts,
@@ -76,29 +77,39 @@ function extractModelFromToml(tomlText) {
 
 export function getCliStatusSummary() {
   const codexHome = getCodexHome();
-  const codexAuth = path.join(codexHome, 'auth.json');
   const codexCfg = path.join(codexHome, 'config.toml');
   const claudeHome = getClaudeHome();
-  const claudeSettings = path.join(claudeHome, 'settings.json');
+  const liveCodex = getLiveCliDiskIdentity('codex');
+  const liveClaude = getLiveCliDiskIdentity('claude');
+  const allAccounts = listRawAccounts();
 
-  let codexHint = null;
-  if (fs.existsSync(codexAuth)) {
-    try {
-      const m = parseCodexAuthMetadata(fs.readFileSync(codexAuth, 'utf8'));
-      codexHint = m.email || (m.hasOAuthToken ? 'OAuth 登录态' : 'API Key 配置');
-    } catch { codexHint = '已检测到 auth.json'; }
-  }
-  let claudeHint = null;
-  if (fs.existsSync(claudeSettings)) {
-    try {
-      const j = safeJsonParse(fs.readFileSync(claudeSettings, 'utf8'));
-      claudeHint = j?.env?.ANTHROPIC_MODEL || j?.env?.ANTHROPIC_BASE_URL || '已检测到 settings.json';
-    } catch { claudeHint = '已检测到 settings.json'; }
-  }
+  const matchedCodex = allAccounts.find(a => a.accountType === 'cli_codex' && a.isActive) || null;
+  const matchedClaude = allAccounts.find(a => a.accountType === 'cli_claude' && a.isActive) || null;
 
   return {
-    codex: { dir: codexHome, hasAuth: fs.existsSync(codexAuth), hasConfig: fs.existsSync(codexCfg), hint: codexHint },
-    claude: { dir: claudeHome, hasSettings: fs.existsSync(claudeSettings), hint: claudeHint }
+    codex: {
+      dir: codexHome,
+      filePath: liveCodex.filePath,
+      hasAuth: liveCodex.exists,
+      hasConfig: fs.existsSync(codexCfg),
+      hint: liveCodex.exists ? (liveCodex.email || liveCodex.authMode || '已检测到 auth.json') : null,
+      email: liveCodex.email || '',
+      userId: liveCodex.userId || '',
+      planTag: liveCodex.planTag || '',
+      authMode: liveCodex.authMode || '',
+      mtime: liveCodex.mtime,
+      matchedAccountId: matchedCodex ? matchedCodex.id : null,
+      matchedAccountName: matchedCodex ? matchedCodex.name : ''
+    },
+    claude: {
+      dir: claudeHome,
+      filePath: liveClaude.filePath,
+      hasSettings: liveClaude.exists,
+      hint: liveClaude.exists ? (liveClaude.hint || '已检测到 settings.json') : null,
+      mtime: liveClaude.mtime,
+      matchedAccountId: matchedClaude ? matchedClaude.id : null,
+      matchedAccountName: matchedClaude ? matchedClaude.name : ''
+    }
   };
 }
 
@@ -287,8 +298,10 @@ export function startOfficialLoginSession(platformId, customName = '', options =
           steps[5].status = 'done';
 
           session.status = 'done';
-          session.importedAccount = sanitizeAccount(getRawAccount(acc.id) || acc);
-          session.message = `导入成功！已加密封装「${acc.name}」并安全擦除临时目录。`;
+          session.importedAccount = { ...sanitizeAccount(getRawAccount(acc.id) || acc), wasUpdated: Boolean(acc._wasUpdated) };
+          session.message = acc._wasUpdated
+            ? `已刷新同步现有账号「${acc.name}」的最新官方登录态，并安全擦除临时目录。`
+            : `导入成功！已加密封装「${acc.name}」并安全擦除临时目录。`;
           session.finishedAt = new Date().toISOString();
         } catch (err) {
           steps[4].status = 'error';
@@ -418,7 +431,7 @@ export async function importCurrentCliAccount(kind, customName = '') {
       modelGroup: 'codex',
       accountType: 'cli_codex',
       modelName: model,
-      setActive: true,
+      setActive: false,
       upsertOnSameIdentity: true,
       notes: `从本机 ${codexHome} 安全纳管`
     }, { apiKey: parsedApiKey, codexAuthRaw: authRaw, codexConfigToml: cfgRaw });
@@ -449,7 +462,7 @@ export async function importCurrentCliAccount(kind, customName = '') {
       modelName: model,
       baseUrl,
       planTag: 'PRO',
-      setActive: true,
+      setActive: false,
       upsertOnSameIdentity: true,
       notes: `从本机 ${settingsPath} 安全纳管`
     }, { apiKey, claudeEnv: envBlock });

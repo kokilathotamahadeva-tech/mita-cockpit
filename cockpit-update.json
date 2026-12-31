@@ -1,17 +1,17 @@
 {
   "product": "mita-cockpit",
   "channel": "stable",
-  "latestVersion": "3.2.1",
+  "latestVersion": "3.2.2",
   "minSupportedVersion": "3.0.0",
-  "publishedAt": "2026-12-31",
+  "publishedAt": "2027-01-01",
   "releaseNotes": [
-    "修复 Codex 额度显示偏差：彻底移除会跨账号污染的本机历史会话日志兜底，严格同步官方 wham/usage 实时接口",
-    "新增纯 Node.js 零依赖代理隧道（支持 HTTP CONNECT / HTTPS / SOCKS5h）与 Windows 原生 WinINet 系统代理实时桥接",
-    "新增 Codex OAuth refresh_token 自动续签与同身份磁盘新 Token 同步，按窗口时长精准区分 5h / 周额度与附加试用额度",
-    "新增「网络代理设置」面板与一键 chatgpt.com 连通性测试；升级精确重置时刻显示、过期自动刷新与防连点并发锁",
-    "通过全部零攻击性安全审计（verify-av-hygiene），同步发布 Windows / macOS (ARM64+x64) / Linux (x64+ARM64) 全平台安装包"
+    "重构「当前账户」唯一事实来源：实时核验本机 ~/.codex/auth.json 与 ~/.claude/settings.json，彻底杜绝隔离登录或外部切号时界面状态错乱；切号只原子切换 auth.json 绝不覆盖 config.toml",
+    "账号登录弹窗右侧直接内嵌 https://2fa.fun/（支持剪贴板复制、持久化不重载，并内置纯本地离线 RFC 6238 TOTP 算码备用）",
+    "登录弹窗新增防误触锁定保护：点空白处不关闭、等待官方授权时关闭需二次确认、防误切平台与刷新拦截，并提供明确「取消本次登录」按钮",
+    "新增翠绿登录成功反馈面板：入库即展示账号详情、本机生效/备用状态、5h/周额度预览，支持一键立即切换或继续登录下一个账号",
+    "升级疯狂米塔彩蛋交互：「我想离开」按钮前 3 次点击均会伴随幽灵闪屏与逐级台词丝滑躲避，第 4 次点击才放行"
   ],
   "downloadPageUrl": "https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest",
-  "sha256": "321b7b83df213d015d2db480f11ca869f82a2b55983ada0d5ad28cf96a370836",
+  "sha256": "c2242f1cb8cade7785a284f20d7f5dec1e8226e6873336b62cf5f105ceee83fd",
   "forceUpdate": false
 }

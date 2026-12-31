@@ -17,8 +17,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("米塔驾驶舱")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Mita Cockpit (MIT License)")]
 [assembly: AssemblyConfiguration("Release")]
-[assembly: AssemblyVersion("3.2.1.0")]
-[assembly: AssemblyFileVersion("3.2.1.0")]
+[assembly: AssemblyVersion("3.2.2.0")]
+[assembly: AssemblyFileVersion("3.2.2.0")]
 
 namespace MitaCockpitApp
 {

@@ -13,7 +13,10 @@
     boot: null,
     reaLoaded: false,
     autoRefreshedOnce: false,
+    modalLocked: false,
+    justImportedId: null,
     loginPollTimer: null,
+    twofaTimer: null,
     activeLoginSessionId: null
   };
 
@@ -109,8 +112,48 @@
     return data;
   }
 
-  function openModal(title, bodyHtml, buttons = [], wide = false) {
-    $('modalCard').classList.toggle('wide', wide);
+  function updateModalLockBadge(customState = '') {
+    const badge = $('modalLockBadge');
+    if (!badge) return;
+    badge.classList.remove('active-auth', 'done-auth');
+    if (customState === 'done') {
+      badge.classList.remove('hidden');
+      badge.classList.add('done-auth');
+      badge.textContent = '✓ 登录成功 · 已加密入库';
+      return;
+    }
+    if (!S.modalLocked) {
+      badge.classList.add('hidden');
+      return;
+    }
+    badge.classList.remove('hidden');
+    if (S.activeLoginSessionId) {
+      badge.classList.add('active-auth');
+      badge.textContent = '🔒 正在等待登录授权 · 已锁定防误触';
+    } else {
+      badge.textContent = '🔒 防误触保护（点空白处不关闭）';
+    }
+  }
+
+  function nudgeLockedModal() {
+    const card = $('modalCard');
+    if (!card) return;
+    card.classList.remove('modal-lock-nudge');
+    void card.offsetWidth;
+    card.classList.add('modal-lock-nudge');
+    toast(
+      S.activeLoginSessionId
+        ? '正在等待官方浏览器完成登录授权，窗口已防误触锁定（如需终止请点「取消本次登录」）'
+        : '登录界面已防误触保护，点击空白区域不会关闭（如需关闭请点右上角 ×）',
+      'info'
+    );
+  }
+
+  function openModal(title, bodyHtml, buttons = [], wide = false, opts = {}) {
+    $('modalCard').classList.toggle('wide', wide === true);
+    $('modalCard').classList.toggle('with-2fa', wide === 'split');
+    S.modalLocked = Boolean(opts.preventBackdropClose || wide === 'split');
+    updateModalLockBadge();
     $('modalTitle').textContent = title;
     $('modalBody').innerHTML = bodyHtml;
     const foot = $('modalFoot');
@@ -124,14 +167,72 @@
     }
     $('modalBackdrop').classList.remove('hidden');
   }
-  function closeModal() {
+
+  function closeModal(force = false) {
+    if (!force && S.activeLoginSessionId) {
+      const ok = confirm('当前正在等待官方浏览器完成登录授权，关闭窗口将中止本次登录并释放本地回调端口。\n\n确定要取消本次登录并关闭吗？');
+      if (!ok) return false;
+    }
     if (S.loginPollTimer) { clearInterval(S.loginPollTimer); S.loginPollTimer = null; }
+    if (S.twofaTimer) { clearInterval(S.twofaTimer); S.twofaTimer = null; }
     if (S.activeLoginSessionId) {
       const sid = S.activeLoginSessionId;
       S.activeLoginSessionId = null;
       api(`/api/import/official-login/${encodeURIComponent(sid)}/cancel`, { method: 'POST', body: {} }).catch(() => {});
     }
+    S.modalLocked = false;
+    updateModalLockBadge();
+    $('modalCard').classList.remove('with-2fa', 'modal-lock-nudge');
     $('modalBackdrop').classList.add('hidden');
+    return true;
+  }
+
+  // Built-in offline RFC 6238 TOTP fallback helper (used when switching 2FA panel to offline mode)
+  function extractBase32Secret(raw) {
+    const txt = String(raw || '').trim();
+    if (!txt) return '';
+    if (/^otpauth:\/\//i.test(txt)) {
+      try {
+        const u = new URL(txt);
+        return (u.searchParams.get('secret') || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+      } catch {}
+    }
+    return txt.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  }
+
+  function decodeBase32(b32) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = '';
+    for (const ch of b32) {
+      const idx = alphabet.indexOf(ch);
+      if (idx === -1) continue;
+      bits += idx.toString(2).padStart(5, '0');
+    }
+    const bytes = [];
+    for (let i = 0; i + 8 <= bits.length; i += 8) {
+      bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    }
+    return new Uint8Array(bytes);
+  }
+
+  async function computeOfflineTotp(rawSecret, stepSec = 30, digits = 6) {
+    const clean = extractBase32Secret(rawSecret);
+    if (clean.length < 8) return null;
+    const keyBytes = decodeBase32(clean);
+    if (!keyBytes.length || !window.crypto?.subtle) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const counter = Math.floor(nowSec / stepSec);
+    const remainSec = stepSec - (nowSec % stepSec);
+    const counterBuf = new ArrayBuffer(8);
+    const dv = new DataView(counterBuf);
+    dv.setUint32(0, Math.floor(counter / 0x100000000), false);
+    dv.setUint32(4, counter >>> 0, false);
+    const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, counterBuf));
+    const offset = sig[sig.length - 1] & 0x0f;
+    const bin = ((sig[offset] & 0x7f) << 24) | ((sig[offset + 1] & 0xff) << 16) | ((sig[offset + 2] & 0xff) << 8) | (sig[offset + 3] & 0xff);
+    const code = String(bin % (10 ** digits)).padStart(digits, '0');
+    return { code, remainSec, stepSec };
   }
 
   function hydrateStaticIcons() {
@@ -293,14 +394,37 @@
 
     $('dashPlatformSections').innerHTML = activePlatforms.map(p => {
       const peers = accounts.filter(a => a.modelGroup === p.id);
-      const current = peers.find(a => a.isActive) || peers[0] || null;
+      const isCliPlat = p.id === 'codex' || p.id === 'claude';
+      const isIdePlat = p.category === 'ide';
+      const current = isIdePlat
+        ? ([...peers].sort((a, b) => new Date(b.lastSwitchedAt || 0) - new Date(a.lastSwitchedAt || 0))[0] || null)
+        : (peers.find(a => a.isActive) || null);
       const standbys = peers.filter(a => !current || a.id !== current.id)
         .sort((a, b) => bestRemaining(b) - bestRemaining(a));
       const recommended = standbys[0] || null;
       const hidden = S.hiddenDashPlatforms.has(p.id);
+      const diskInfo = isCliPlat ? (S.boot.cliStatus?.[p.id] || null) : null;
 
       const renderMiniSlot = (acc, isRec) => {
-        if (!acc) return `<div class="compare-slot empty-slot">${isRec ? '暂无更好推荐（可点击下方添加备用号）' : '无账号'}</div>`;
+        if (!acc) {
+          if (!isRec && isCliPlat) {
+            const hasDisk = p.id === 'codex' ? diskInfo?.hasAuth : diskInfo?.hasSettings;
+            if (hasDisk) {
+              return `
+                <div class="compare-slot empty-slot" style="align-items:flex-start;text-align:left;gap:8px">
+                  <div class="row-gap" style="width:100%;justify-content:space-between">
+                    <strong style="color:var(--text)">${esc(diskInfo.hint || '本机已登录账号')}</strong>
+                    <span class="mini-tag" style="color:#d97706">未纳管到米塔</span>
+                  </div>
+                  <div class="muted-small">本机真实文件 <code>${esc(diskInfo.filePath || diskInfo.dir)}</code> 当前生效的是此账号，与下方已导入账号不一致。</div>
+                  <button class="btn-blue btn-sm" data-quick-cli="${esc(p.id)}">一键安全纳管当前本机账号</button>
+                </div>
+              `;
+            }
+            return `<div class="compare-slot empty-slot">本机尚未激活任何 ${esc(p.name)} 账号（点击右侧账号的 ▶ 可一键写入并激活）</div>`;
+          }
+          return `<div class="compare-slot empty-slot">${isRec ? '暂无更好推荐（可点击下方添加备用号）' : '当前未激活账号'}</div>`;
+        }
         const pCls = acc.planTag === 'PRO' ? 'pro' : acc.planTag === 'API' ? 'api' : '';
         const hasRealQ = (typeof acc.primaryRemainingPct === 'number' || typeof acc.secondaryRemainingPct === 'number') && acc.quotaSource !== 'local_session';
         const pLabel = fmtWindowLabel(acc.primaryWindowSeconds, '5h');
@@ -312,7 +436,10 @@
           <div class="compare-slot">
             <div class="compare-slot-top">
               <span class="compare-slot-name" title="${esc(acc.name)}">${esc(maskText(acc.name))}</span>
-              <span class="badge-plan ${pCls}">${esc(acc.planTag)}</span>
+              <div class="row-gap" style="gap:5px">
+                ${!isRec && acc.diskVerified ? '<span class="badge-current" title="实时比对本机 CLI 认证文件一致">本机生效</span>' : ''}
+                <span class="badge-plan ${pCls}">${esc(acc.planTag)}</span>
+              </div>
             </div>
             ${hasRealQ ? `
               ${typeof acc.primaryRemainingPct === 'number' ? `
@@ -336,7 +463,7 @@
             <div class="compare-slot-foot">
               <span class="muted-small">${esc(acc.quotaSource === 'live_api' && !acc.quotaStale ? `官方实时 · ${acc.modelName}` : acc.modelName)}</span>
               <div class="mini-ico-row">
-                <button class="mini-ico-btn act-play" data-switch="${esc(acc.id)}" title="${isRec ? '一键切换为此推荐账号' : '重新同步当前账号'}">${ui('play', 'svg-ico-sm')}</button>
+                <button class="mini-ico-btn act-play" data-switch="${esc(acc.id)}" title="${isRec ? '一键切换为此账号（原子写入本机配置）' : '重新同步当前账号'}">${ui('play', 'svg-ico-sm')}</button>
                 <button class="mini-ico-btn" data-ping="${esc(acc.id)}" title="刷新官方实时额度与连通性">${ui('refresh', 'svg-ico-sm')}</button>
                 <button class="mini-ico-btn" data-editacc="${esc(acc.id)}" title="编辑账号">${ui('tag', 'svg-ico-sm')}</button>
               </div>
@@ -345,6 +472,12 @@
         `;
       };
 
+      const col1Title = isIdePlat
+        ? '最近启动档案'
+        : isCliPlat
+          ? '本机当前实际生效账户'
+          : '网关当前主账号';
+
       return `
         <div class="plat-section-card">
           <div class="plat-sec-head">
@@ -352,6 +485,7 @@
               ${brand(p.id, 22)}
               <span>${esc(p.name)}</span>
               <span class="mini-tag">${peers.length} 个账号</span>
+              ${isCliPlat && diskInfo?.filePath ? `<span class="mini-tag" title="实时比对本机认证文件：${esc(diskInfo.filePath)}">实测：${esc(diskInfo.matchedAccountName || diskInfo.hint || '未登录')}</span>` : ''}
             </div>
             <div class="row-gap">
               <button class="pill-btn" data-refresh-group="${esc(p.id)}">${ui('refresh', 'svg-ico-sm')} 刷新</button>
@@ -361,7 +495,7 @@
           ${hidden ? '' : `
             <div class="plat-compare-grid">
               <div class="compare-col">
-                <div class="compare-col-label">${ui('clock', 'svg-ico-sm')} 当前账户</div>
+                <div class="compare-col-label">${ui('clock', 'svg-ico-sm')} ${col1Title}</div>
                 ${renderMiniSlot(current, false)}
               </div>
               <div class="compare-col">
@@ -441,7 +575,7 @@
     const label = S.platform === 'all' ? '全部模型' : (pDef?.name || S.platform);
     const peers = accounts.filter(a => (S.platform === 'all' ? a.accountType !== 'ide_profile' : a.modelGroup === S.platform));
     const poolCount = peers.filter(a => a.inGatewayPool !== false && a.accountType !== 'ide_profile').length;
-    const activeAcc = peers.find(a => a.isActive) || peers[0];
+    const activeAcc = peers.find(a => a.isActive) || null;
     const keyDisplay = S.showGwKey ? (gateway.localApiKey || 'sk-mita-local') : `${(gateway.localApiKey || 'sk-mita-local').slice(0, 10)}••••••••••`;
     const knownVals = peers.map(a => a.secondaryRemainingPct).filter(v => typeof v === 'number');
     const avgSummary = knownVals.length
@@ -560,14 +694,14 @@
     `;
 
     return `
-      <div class="cp-card ${a.isActive ? 'is-active' : ''}">
+      <div class="cp-card ${a.isActive ? 'is-active' : ''} ${S.justImportedId === a.id ? 'just-imported' : ''}">
         <div class="cp-card-head">
           <div class="cp-head-left">
             <input type="checkbox" data-sel="${esc(a.id)}" ${checked} style="width:auto" />
             <span class="cp-title" title="${esc(a.name)}">${esc(maskText(a.name))}</span>
           </div>
           <div class="cp-head-right">
-            ${a.isActive ? '<span class="badge-current">当前</span>' : ''}
+            ${a.isActive ? `<span class="badge-current" title="${a.diskVerified ? '已与本机 CLI 认证文件实时比对一致' : '本地 API 网关当前主账号'}">${a.diskVerified ? '本机生效' : '网关当前'}</span>` : ''}
             <span class="badge-plan ${planCls}">${esc(a.planTag)}</span>
           </div>
         </div>
@@ -615,7 +749,7 @@
     $('stripTotalTokens').textContent = fmtNum(totalTok);
     $('stripTotalReqs').textContent = fmtNum(gateway.stats.totalGatewayRequests || 0);
     $('stripTotalFailovers').textContent = fmtNum(gateway.stats.totalAutoFailovers || 0);
-    $('stripCliInfo').textContent = `本机检测（仅提示，未自动导入）：Codex ${cliStatus.codex.hasAuth ? '发现 auth.json' : '无'} · Claude ${cliStatus.claude.hasSettings ? '发现 settings.json' : '无'}`;
+    $('stripCliInfo').textContent = `本机实时核验：Codex ${cliStatus.codex.hasAuth ? (cliStatus.codex.matchedAccountName ? `当前生效 ${cliStatus.codex.matchedAccountName}` : `发现未纳管账号 ${cliStatus.codex.hint}`) : '未登录'} · Claude ${cliStatus.claude.hasSettings ? (cliStatus.claude.matchedAccountName ? `当前生效 ${cliStatus.claude.matchedAccountName}` : `发现未纳管配置`) : '未配置'}`;
 
     const pills = [{ id: 'all', name: '全部', cnt: accounts.length }].concat(
       platforms.map(p => ({ id: p.id, name: p.name, cnt: accounts.filter(a => a.modelGroup === p.id).length })).filter(x => x.cnt > 0)
@@ -669,7 +803,13 @@
 
     if (isCard) {
       const showApi = !pDef || pDef.category !== 'ide';
-      $('cardsGrid').innerHTML = (showApi ? buildApiServiceCard() : '') + filtered.map(buildAccountCard).join('');
+      const unmatchedCodexBanner = (S.platform === 'codex' || S.platform === 'all') && cliStatus.codex.hasAuth && !cliStatus.codex.matchedAccountId
+        ? `<div class="alert-banner" style="grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+             <span>检测到本机 <code>${esc(cliStatus.codex.filePath || cliStatus.codex.dir)}</code> 当前实际登录为 <strong>${esc(cliStatus.codex.hint)}</strong>（尚未纳管到米塔），因此下方账号均显示为备用。</span>
+             <button class="btn-blue btn-sm" data-quick-cli="codex">一键纳管当前本机账号</button>
+           </div>`
+        : '';
+      $('cardsGrid').innerHTML = unmatchedCodexBanner + (showApi ? buildApiServiceCard() : '') + filtered.map(buildAccountCard).join('');
     } else {
       $('accountsTableBody').innerHTML = filtered.map(a => `
         <tr>
@@ -712,21 +852,241 @@
     const platOptions = platforms.map(p => `<option value="${esc(p.id)}" ${p.id === pDef.id ? 'selected' : ''}>${esc(p.fullName)}</option>`).join('');
 
     openModal(`添加 ${pDef.name} 账号`, `
-      <div class="form-row-2" style="align-items:end">
-        <label>目标平台<select id="impPlatSel">${platOptions}</select></label>
-        <label>账号备注名（可选）<input type="text" id="impAccName" placeholder="例如：主力工作号 / 备用号 B" /></label>
-      </div>
+      <div class="import-split-layout" id="impSplitLayout">
+        <div class="import-main-pane">
+          <div class="form-row-2" style="align-items:end">
+            <label>目标平台<select id="impPlatSel">${platOptions}</select></label>
+            <label>账号备注名（可选）<input type="text" id="impAccName" placeholder="例如：主力工作号 / 备用号 B" /></label>
+          </div>
 
-      <div class="import-tabs" id="impTabBar">
-        <button class="imp-tab active" data-imptab="official">${ui('monitor', 'svg-ico-sm')} 官方登录</button>
-        <button class="imp-tab" data-imptab="local">${ui('globe', 'svg-ico-sm')} 本机纳管</button>
-        <button class="imp-tab" data-imptab="json">${ui('fileText', 'svg-ico-sm')} Token / JSON</button>
-        <button class="imp-tab" data-imptab="apikey">${ui('key', 'svg-ico-sm')} 调用 API Key</button>
-        <button class="imp-tab" data-imptab="vault">${ui('database', 'svg-ico-sm')} 加密导入</button>
-      </div>
+          <div class="import-tabs" id="impTabBar">
+            <button class="imp-tab active" data-imptab="official">${ui('monitor', 'svg-ico-sm')} 官方登录</button>
+            <button class="imp-tab" data-imptab="local">${ui('globe', 'svg-ico-sm')} 本机纳管</button>
+            <button class="imp-tab" data-imptab="json">${ui('fileText', 'svg-ico-sm')} Token / JSON</button>
+            <button class="imp-tab" data-imptab="apikey">${ui('key', 'svg-ico-sm')} 调用 API Key</button>
+            <button class="imp-tab" data-imptab="vault">${ui('database', 'svg-ico-sm')} 加密导入</button>
+          </div>
 
-      <div id="impTabBody"></div>
-    `, [], true);
+          <div class="twofa-collapsed-bar hidden" id="twofaCollapsedBar">
+            <span class="muted-small">登录需要 2FA 6 位动态验证码？可随时展开内嵌的 2fa.fun 面板</span>
+            <button class="pill-btn accent-pill" id="btnExpand2fa" type="button">${ui('shield', 'svg-ico-sm')} 展开 2fa.fun</button>
+          </div>
+
+          <div id="impTabBody" class="form-stack"></div>
+        </div>
+
+        <aside class="twofa-side-panel" id="twofaSidePanel">
+          <div class="twofa-head">
+            <div class="twofa-title-wrap">
+              ${ui('shield', 'svg-ico-sm')}
+              <span>2FA 验证码助手</span>
+              <span class="mini-tag">2fa.fun</span>
+            </div>
+            <div class="row-gap" style="gap:4px">
+              <button class="twofa-mini-btn" id="btnReload2fa" type="button" title="重新加载 2fa.fun">${ui('refresh', 'svg-ico-sm')}</button>
+              <button class="twofa-mini-btn" id="btnPopout2fa" type="button" title="在默认浏览器中打开 https://2fa.fun/">${ui('globe', 'svg-ico-sm')}</button>
+              <button class="twofa-mini-btn" id="btnCollapse2fa" type="button" title="收起 2FA 侧栏">✕</button>
+            </div>
+          </div>
+
+          <div class="twofa-mode-bar">
+            <button class="twofa-mode-tab active" data-twofamode="web" type="button">2fa.fun 在线界面</button>
+            <button class="twofa-mode-tab" data-twofamode="offline" type="button">本地离线算码 (备用)</button>
+          </div>
+
+          <div class="twofa-web-wrap" id="twofaWebWrap">
+            <iframe
+              id="twofaIframe"
+              class="twofa-iframe"
+              src="https://2fa.fun/"
+              title="2FA.FUN 在线 2FA 验证码生成器"
+              loading="eager"
+              allow="clipboard-read; clipboard-write"
+              referrerpolicy="no-referrer"
+            ></iframe>
+          </div>
+
+          <div class="twofa-offline-wrap hidden" id="twofaOfflineWrap">
+            <div class="muted-small">纯浏览器本地计算 RFC 6238 动态 6 位验证码（离线可用，不上传密钥）。</div>
+            <label>粘贴 2FA 密钥（Base32 或 otpauth:// 链接）
+              <input type="text" id="twofaOfflineSecret" placeholder="例如：JBSWY3DPEHPK3PXP" autocomplete="off" />
+            </label>
+            <div class="twofa-code-card">
+              <div class="twofa-code-val" id="twofaOfflineCode">------</div>
+              <div class="twofa-code-meta">
+                <span id="twofaOfflineCountdown">请输入有效 2FA 密钥</span>
+                <button class="btn-blue btn-sm" id="btnCopyOffline2fa" type="button" disabled>复制验证码</button>
+              </div>
+              <div class="q-track"><div class="q-fill ok" id="twofaOfflineBar" style="width:0%"></div></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    `, [], 'split');
+
+    // Bind 2FA side panel controls (persists across left-side tab/platform switches!)
+    let twofaMode = 'web';
+    let lastOfflineCode = '';
+    const setTwofaOpen = (open) => {
+      $('twofaSidePanel')?.classList.toggle('hidden', !open);
+      $('twofaCollapsedBar')?.classList.toggle('hidden', open);
+      $('modalCard')?.classList.toggle('with-2fa', open);
+      $('modalCard')?.classList.toggle('wide', !open);
+    };
+    const updateOfflineTotpUi = async () => {
+      const inp = $('twofaOfflineSecret');
+      if (!inp) return;
+      const res = await computeOfflineTotp(inp.value).catch(() => null);
+      if (!res) {
+        lastOfflineCode = '';
+        if ($('twofaOfflineCode')) $('twofaOfflineCode').textContent = '------';
+        if ($('twofaOfflineCountdown')) $('twofaOfflineCountdown').textContent = inp.value.trim() ? '密钥格式无效（需 Base32 字符）' : '请输入有效 2FA 密钥';
+        if ($('twofaOfflineBar')) $('twofaOfflineBar').style.width = '0%';
+        if ($('btnCopyOffline2fa')) $('btnCopyOffline2fa').disabled = true;
+        return;
+      }
+      lastOfflineCode = res.code;
+      $('twofaOfflineCode').textContent = `${res.code.slice(0, 3)} ${res.code.slice(3)}`;
+      $('twofaOfflineCountdown').textContent = `${res.remainSec} 秒后刷新`;
+      const pct = Math.round((res.remainSec / res.stepSec) * 100);
+      const bar = $('twofaOfflineBar');
+      bar.style.width = `${pct}%`;
+      bar.className = `q-fill ${res.remainSec <= 6 ? 'low' : res.remainSec <= 12 ? 'mid' : 'ok'}`;
+      $('btnCopyOffline2fa').disabled = false;
+    };
+
+    $('btnCollapse2fa').onclick = () => setTwofaOpen(false);
+    $('btnExpand2fa').onclick = () => setTwofaOpen(true);
+    $('btnReload2fa').onclick = () => {
+      const f = $('twofaIframe');
+      if (f) { f.src = 'https://2fa.fun/'; toast('正在重新加载 2fa.fun...', 'info'); }
+    };
+    $('btnPopout2fa').onclick = () => {
+      api('/api/open-url', { method: 'POST', body: { url: 'https://2fa.fun/', privateMode: false } })
+        .catch(err => toast(err.message, 'err'));
+    };
+    document.querySelectorAll('.twofa-mode-tab').forEach(btn => {
+      btn.onclick = () => {
+        twofaMode = btn.dataset.twofamode;
+        document.querySelectorAll('.twofa-mode-tab').forEach(b => b.classList.toggle('active', b.dataset.twofamode === twofaMode));
+        $('twofaWebWrap').classList.toggle('hidden', twofaMode !== 'web');
+        $('twofaOfflineWrap').classList.toggle('hidden', twofaMode !== 'offline');
+        if (twofaMode === 'offline') updateOfflineTotpUi();
+      };
+    });
+    $('twofaOfflineSecret').oninput = () => updateOfflineTotpUi();
+    $('btnCopyOffline2fa').onclick = async () => {
+      if (!lastOfflineCode) return;
+      await navigator.clipboard.writeText(lastOfflineCode);
+      toast(`已复制 2FA 验证码：${lastOfflineCode}`, 'ok');
+    };
+    if (S.twofaTimer) clearInterval(S.twofaTimer);
+    S.twofaTimer = setInterval(() => {
+      if (twofaMode === 'offline' && $('twofaOfflineSecret')?.value.trim()) {
+        updateOfflineTotpUi();
+      }
+    }, 1000);
+
+    const markJustImported = (accId, platId) => {
+      if (!accId) return;
+      S.justImportedId = accId;
+      if (platId) showAccountsPage(platId, 'grid');
+      setTimeout(() => {
+        if (S.justImportedId === accId) {
+          S.justImportedId = null;
+          renderCurrentPage();
+        }
+      }, 4000);
+    };
+
+    const renderLoginSuccessPanel = (importedAcc, curP, summaryMsg = '') => {
+      updateModalLockBadge('done');
+      window.dispatchEvent(new CustomEvent('mita:account-switched', { detail: { id: importedAcc?.id } }));
+      const acc = importedAcc || {};
+      const isUpd = Boolean(acc.wasUpdated);
+      const hasPrimary = typeof acc.primaryRemainingPct === 'number';
+      const hasSecondary = typeof acc.secondaryRemainingPct === 'number';
+      const quotaPreviewHtml = (hasPrimary || hasSecondary) ? `
+        <div class="login-success-quotas">
+          ${hasPrimary ? `<span class="mini-tag">5h 剩余：<strong class="q-pct ${remCls(acc.primaryRemainingPct)}">${acc.primaryRemainingPct}%</strong></span>` : ''}
+          ${hasSecondary ? `<span class="mini-tag">Weekly 剩余：<strong class="q-pct ${remCls(acc.secondaryRemainingPct)}">${acc.secondaryRemainingPct}%</strong></span>` : ''}
+          ${acc.subscriptionUntil ? `<span class="mini-tag">${esc(fmtSubDays(acc.subscriptionUntil))}</span>` : ''}
+        </div>
+      ` : `<div class="muted-small" style="margin-top:6px">凭据已加密保存，返回列表可随时点击 ↻ 查询官方实时额度。</div>`;
+
+      const statusExplain = acc.diskVerified
+        ? '本机 CLI 认证文件已与此账号一致（当前正在生效）'
+        : (acc.accountType === 'cli_codex' || acc.accountType === 'cli_claude')
+          ? '已安全保存为备用账号，未改动你本机当前正在使用的账号（如需启用请点击下方「立即切换」）'
+          : '已安全加密封装入库';
+
+      $('impTabBody').innerHTML = `
+        <div class="login-success-panel">
+          <div class="login-success-hero">
+            <div class="login-success-check">✓</div>
+            <div>
+              <div class="login-success-title">${isUpd ? '官方登录成功 · 已更新现有账号凭据' : '官方登录成功 · 新账号已安全入库'}</div>
+              <div class="muted-small">${esc(summaryMsg || statusExplain)}</div>
+            </div>
+          </div>
+
+          <div class="login-success-acc-card">
+            <div class="login-success-acc-top">
+              <div class="row-gap">
+                ${brand(acc.modelGroup || curP.id, 24)}
+                <div>
+                  <div class="login-success-acc-name">${esc(acc.name || `${curP.name} 账号`)}</div>
+                  <div class="muted-small">${esc(acc.emailOrLabel || curP.fullName)} · ${esc(acc.authMode || '官方隔离登录')}</div>
+                </div>
+              </div>
+              <div class="row-gap" style="gap:5px">
+                ${acc.diskVerified ? '<span class="badge-current">本机生效</span>' : '<span class="mini-tag">备用（未自动切换）</span>'}
+                <span class="badge-plan">${esc(acc.planTag || curP.defaultPlan)}</span>
+              </div>
+            </div>
+            ${quotaPreviewHtml}
+            <div class="cp-enc-line" style="margin-top:8px">
+              <span class="cp-enc-left">${ui('lock', 'svg-ico-sm')} ${esc(statusExplain)}</span>
+              <span class="muted-small">${esc(acc.modelName || curP.defaultModel)}</span>
+            </div>
+          </div>
+
+          <div class="login-success-actions">
+            ${acc.id && !acc.diskVerified ? `<button class="grad-cta-btn" id="btnSuccSwitchNow" type="button">${ui('play', 'svg-ico-sm')} 立即切换为本机当前生效账号并关闭</button>` : ''}
+            <div class="row-gap" style="width:100%;justify-content:space-between">
+              <button class="pill-btn accent-pill" id="btnSuccAddNext" type="button" style="flex:1;justify-content:center">${ui('plus', 'svg-ico-sm')} 继续登录下一个账号</button>
+              <button class="pill-btn" id="btnSuccDoneClose" type="button" style="flex:1;justify-content:center">完成并查看账号列表</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const swBtn = $('btnSuccSwitchNow');
+      if (swBtn && acc.id) {
+        swBtn.onclick = async () => {
+          swBtn.disabled = true;
+          swBtn.textContent = '正在切换并同步本机 CLI...';
+          closeModal(true);
+          await doSwitch(acc.id);
+          markJustImported(acc.id, acc.modelGroup || curP.id);
+        };
+      }
+      const nextBtn = $('btnSuccAddNext');
+      if (nextBtn) {
+        nextBtn.onclick = () => {
+          if ($('impAccName')) $('impAccName').value = '';
+          updateModalLockBadge();
+          renderImpTab('official');
+        };
+      }
+      const doneBtn = $('btnSuccDoneClose');
+      if (doneBtn) {
+        doneBtn.onclick = () => {
+          closeModal(true);
+          markJustImported(acc.id, acc.modelGroup || curP.id);
+        };
+      }
+    };
 
     function renderImpTab(tab) {
       activeImpTab = tab;
@@ -784,8 +1144,9 @@
                   notes: `通过 ${portal.label} 官方流程导入`
                 }
               });
-              closeModal(); await refreshBootstrap(true);
-              toast(`已通过官方流程加密保存：${r.item.name}`, 'ok');
+              await refreshBootstrap(true);
+              renderLoginSuccessPanel(r.item, curP, `已通过 ${portal.label} 官方流程加密保存账号「${r.item.name}」。`);
+              toast(`登录成功：${r.item.name} 已加密保存入库`, 'ok');
             } catch (err) { toast(err.message, 'err'); }
           };
           return;
@@ -802,9 +1163,12 @@
           </div>
           <label class="chk-plain"><input type="checkbox" id="impUsePrivateBrowser" checked /> ${esc(privLabel)}</label>
           <button class="grad-cta-btn" id="btnStartOfficialLogin">${ui('monitor')} 使用默认浏览器隐私模式登录</button>
-          <div class="row-gap hidden" id="officialAuthUrlRow" style="justify-content:space-between">
-            <button class="pill-btn accent-pill" id="btnReopenPrivateAuth">${ui('globe', 'svg-ico-sm')} 重新在隐私窗口打开授权页</button>
-            <button class="pill-btn" id="btnCopyAuthUrl">${ui('copy', 'svg-ico-sm')} 复制官方授权链接</button>
+          <div class="row-gap hidden" id="officialAuthUrlRow" style="justify-content:space-between;flex-wrap:wrap">
+            <div class="row-gap">
+              <button class="pill-btn accent-pill" id="btnReopenPrivateAuth">${ui('globe', 'svg-ico-sm')} 重新在隐私窗口打开授权页</button>
+              <button class="pill-btn" id="btnCopyAuthUrl">${ui('copy', 'svg-ico-sm')} 复制官方授权链接</button>
+            </div>
+            <button class="pill-btn danger-pill" id="btnCancelOfficialLogin" type="button">取消本次登录</button>
           </div>
           <div class="muted-small" id="officialLoginHint">成功导入后会安全覆写并清理临时配置与运行目录；导入失败时保留供排查重试。默认实例和多开实例完全不受影响。</div>
         `;
@@ -817,6 +1181,23 @@
               body: { platformId: curPlatId, name: $('impAccName').value, privateBrowser: usePriv }
             });
             S.activeLoginSessionId = r.session.id;
+            updateModalLockBadge();
+            const row = $('officialAuthUrlRow');
+            if (row) row.classList.remove('hidden');
+            const cancelBtn = $('btnCancelOfficialLogin');
+            if (cancelBtn) {
+              cancelBtn.onclick = async () => {
+                if (!S.activeLoginSessionId) return;
+                const sid = S.activeLoginSessionId;
+                S.activeLoginSessionId = null;
+                if (S.loginPollTimer) { clearInterval(S.loginPollTimer); S.loginPollTimer = null; }
+                updateModalLockBadge();
+                try { await api(`/api/import/official-login/${encodeURIComponent(sid)}/cancel`, { method: 'POST', body: {} }); } catch {}
+                if ($('btnStartOfficialLogin')) $('btnStartOfficialLogin').disabled = false;
+                if ($('officialLoginHint')) $('officialLoginHint').textContent = '已手动取消本次登录并释放本地回调端口，可随时重新登录。';
+                toast('已取消本次官方登录', 'info');
+              };
+            }
             const updateStepsUi = sess => {
               $('officialSteps').innerHTML = sess.steps.map(s => `
                 <div class="step-row ${s.status}">
@@ -826,9 +1207,9 @@
               `).join('');
               $('officialLoginHint').textContent = sess.message || '';
               if (sess.authUrl) {
-                const row = $('officialAuthUrlRow');
-                if (row) {
-                  row.classList.remove('hidden');
+                const urlRow = $('officialAuthUrlRow');
+                if (urlRow) {
+                  urlRow.classList.remove('hidden');
                   $('btnReopenPrivateAuth').onclick = () =>
                     api('/api/open-url', { method: 'POST', body: { url: sess.authUrl, privateMode: $('impUsePrivateBrowser')?.checked !== false } })
                       .then(() => toast('已重新在隐私窗口打开授权页', 'ok'))
@@ -842,11 +1223,13 @@
             if (r.session.status === 'done') {
               S.activeLoginSessionId = null;
               await refreshBootstrap(true);
-              toast('官方隔离导入完成！', 'ok');
+              renderLoginSuccessPanel(r.session.importedAccount, curP, r.session.message);
+              toast(`登录成功：${r.session.importedAccount?.name || curP.name} 已安全加密入库`, 'ok');
               return;
             }
             if (r.session.status === 'error') {
               S.activeLoginSessionId = null;
+              updateModalLockBadge();
               $('btnStartOfficialLogin').disabled = false;
               return toast(r.session.error, 'err');
             }
@@ -857,9 +1240,11 @@
                 if (pr.session.status === 'done') {
                   clearInterval(S.loginPollTimer); S.loginPollTimer = null; S.activeLoginSessionId = null;
                   await refreshBootstrap(true);
-                  toast('官方隔离登录已加密封装完成！', 'ok');
+                  renderLoginSuccessPanel(pr.session.importedAccount, curP, pr.session.message);
+                  toast(`登录成功：${pr.session.importedAccount?.name || curP.name} 已加密入库！`, 'ok');
                 } else if (pr.session.status === 'error' || pr.session.status === 'cancelled') {
                   clearInterval(S.loginPollTimer); S.loginPollTimer = null; S.activeLoginSessionId = null;
+                  updateModalLockBadge();
                   $('btnStartOfficialLogin').disabled = false;
                   if (pr.session.error) toast(pr.session.error, 'err');
                 }
@@ -867,6 +1252,7 @@
             }, 700);
           } catch (err) {
             S.activeLoginSessionId = null;
+            updateModalLockBadge();
             $('btnStartOfficialLogin').disabled = false;
             toast(err.message, 'err');
           }
@@ -886,14 +1272,16 @@
         $('btnDoCliCodex').onclick = async () => {
           try {
             const r = await api('/api/import/cli', { method: 'POST', body: { kind: 'codex', name: $('impAccName').value } });
-            closeModal(); await refreshBootstrap(true);
+            await refreshBootstrap(true);
+            renderLoginSuccessPanel(r.item, platforms.find(p => p.id === 'codex') || curP, r.item.wasUpdated ? `已同步刷新现有 Codex 账号「${r.item.name}」。` : `已安全纳管本机 Codex 账号「${r.item.name}」。`);
             toast(r.item.wasUpdated ? `已刷新同步现有 Codex 账号：${r.item.name}` : `已加密纳管：${r.item.name}`, 'ok');
           } catch (err) { toast(err.message, 'err'); }
         };
         $('btnDoCliClaude').onclick = async () => {
           try {
             const r = await api('/api/import/cli', { method: 'POST', body: { kind: 'claude', name: $('impAccName').value } });
-            closeModal(); await refreshBootstrap(true);
+            await refreshBootstrap(true);
+            renderLoginSuccessPanel(r.item, platforms.find(p => p.id === 'claude') || curP, r.item.wasUpdated ? `已同步刷新现有 Claude 账号「${r.item.name}」。` : `已安全纳管本机 Claude 账号「${r.item.name}」。`);
             toast(r.item.wasUpdated ? `已刷新同步现有 Claude 账号：${r.item.name}` : `已加密纳管：${r.item.name}`, 'ok');
           } catch (err) { toast(err.message, 'err'); }
         };
@@ -919,7 +1307,9 @@
                 allowDuplicate: $('impJsonAllowDup').checked
               }
             });
-            closeModal(); await refreshBootstrap(true); toast(`已通过安全校验并导入：${r.item.name}`, 'ok');
+            await refreshBootstrap(true);
+            renderLoginSuccessPanel(r.item, curP, `已通过 Schema 安全校验并加密导入「${r.item.name}」。`);
+            toast(`已通过安全校验并导入：${r.item.name}`, 'ok');
           } catch (err) { toast(err.message, 'err'); }
         };
       } else if (tab === 'apikey') {
@@ -951,7 +1341,9 @@
                 windowType: $('impAkWin').value
               }
             });
-            closeModal(); await refreshBootstrap(true); toast(`已加密封装账号：${r.item.name}`, 'ok');
+            await refreshBootstrap(true);
+            renderLoginSuccessPanel(r.item, curP, `已使用 AES-256-GCM 加密保存 API Key 账号「${r.item.name}」。`);
+            toast(`已加密封装账号：${r.item.name}`, 'ok');
           } catch (err) { toast(err.message, 'err'); }
         };
       } else if (tab === 'vault') {
@@ -974,10 +1366,22 @@
       }
     }
 
-    $('impPlatSel').onchange = () => renderImpTab(activeImpTab);
+    let lastSelectedPlat = pDef.id;
+    $('impPlatSel').onchange = () => {
+      if (S.activeLoginSessionId) {
+        $('impPlatSel').value = lastSelectedPlat;
+        return toast('官方登录授权正在进行中，请先完成或点击「取消本次登录」后再切换平台', 'info');
+      }
+      lastSelectedPlat = $('impPlatSel').value;
+      renderImpTab(activeImpTab);
+    };
     $('impTabBar').onclick = e => {
       const b = e.target.closest('[data-imptab]');
-      if (b) renderImpTab(b.dataset.imptab);
+      if (!b) return;
+      if (S.activeLoginSessionId && b.dataset.imptab !== activeImpTab) {
+        return toast('官方登录授权正在进行中，请先完成或点击「取消本次登录」后再切换方式', 'info');
+      }
+      renderImpTab(b.dataset.imptab);
     };
     renderImpTab(activeImpTab);
   }
@@ -1828,8 +2232,21 @@ mita-cockpit next claude`;
   };
   $('btnReloadRea').onclick = () => { S.reaLoaded = false; loadReaReport(); };
   $('btnOpenReaFolder').onclick = () => api('/api/open-path', { method: 'POST', body: { path: S.boot.reaReportDir || S.boot.accountsRootDir } });
-  $('btnCloseModal').onclick = closeModal;
-  $('modalBackdrop').onclick = e => { if (e.target === $('modalBackdrop')) closeModal(); };
+  $('btnCloseModal').onclick = () => closeModal(false);
+  $('modalBackdrop').onclick = e => {
+    if (e.target !== $('modalBackdrop')) return;
+    if (S.modalLocked || S.activeLoginSessionId) {
+      nudgeLockedModal();
+      return;
+    }
+    closeModal(false);
+  };
+  window.addEventListener('beforeunload', e => {
+    if (S.activeLoginSessionId) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
 
   setInterval(() => {
     document.querySelectorAll('[data-cd]').forEach(el => {
@@ -1860,6 +2277,21 @@ mita-cockpit next claude`;
     }
     if (changed) await refreshBootstrap(true);
   }
+
+  // Real-time passive disk-state sync: catches external account switches (e.g. CLI / Cockpit Tools) immediately on focus or every 12s
+  let lastPassiveSyncAt = 0;
+  function passiveSyncLiveState() {
+    const now = Date.now();
+    if (now - lastPassiveSyncAt < 1800) return;
+    if (document.hidden) return;
+    const modalOpen = !$('modalBackdrop')?.classList.contains('hidden');
+    if (modalOpen) return;
+    lastPassiveSyncAt = now;
+    refreshBootstrap(true).catch(() => {});
+  }
+  window.addEventListener('focus', passiveSyncLiveState);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) passiveSyncLiveState(); });
+  setInterval(passiveSyncLiveState, 12000);
 
   hydrateStaticIcons();
   refreshBootstrap(true).then(() => {

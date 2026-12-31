@@ -211,8 +211,9 @@ export function clearAccountSecret(accountId) {
   secureWipeFile(path.join(dir, 'vault.enc'));
 }
 
-// STRICT ZERO-FABRICATION: Only returns accounts actually imported/created by the user!
-export function listRawAccounts() {
+// STRICT ZERO-FABRICATION: Only returns accounts actually imported/created by the user,
+// with live CLI disk state (~/.codex/auth.json & ~/.claude/settings.json) overlaid as single source of truth!
+function readStoredAccountsRaw() {
   ensureDirs();
   const dirs = fs.readdirSync(ACCOUNTS_DIR, { withFileTypes: true }).filter(d => d.isDirectory());
   const out = [];
@@ -227,11 +228,154 @@ export function listRawAccounts() {
   return out.sort((a, b) => (a.priority || 99) - (b.priority || 99));
 }
 
+function normalizeAnthropicBaseUrl(url) {
+  const clean = String(url || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!clean || clean === 'https://api.anthropic.com' || clean === 'https://api.anthropic.com/v1') {
+    return 'https://api.anthropic.com';
+  }
+  return clean;
+}
+
+export function getLiveCliDiskIdentity(kind) {
+  if (kind === 'codex') {
+    const codexHome = getCodexHome();
+    const authPath = path.join(codexHome, 'auth.json');
+    if (!fs.existsSync(authPath)) {
+      return { kind: 'codex', exists: false, filePath: authPath, cid: '', email: '', userId: '', accountId: '', planTag: '', authMode: '', mtime: null };
+    }
+    try {
+      const raw = fs.readFileSync(authPath, 'utf8');
+      const mtime = fs.statSync(authPath).mtime.toISOString();
+      const meta = extractCodexIdentityFromRaw(raw);
+      const cid = computeCanonicalIdentity({ modelGroup: 'codex', codexAuthRaw: raw });
+      return {
+        kind: 'codex',
+        exists: true,
+        filePath: authPath,
+        cid,
+        email: meta.email || '',
+        userId: meta.userId || '',
+        accountId: meta.accountId || '',
+        planTag: meta.planTag || '',
+        authMode: meta.authMode || '',
+        mtime
+      };
+    } catch {
+      return { kind: 'codex', exists: true, filePath: authPath, cid: '', email: '', userId: '', accountId: '', planTag: '', authMode: '解析失败', mtime: null };
+    }
+  }
+  if (kind === 'claude') {
+    const claudeHome = getClaudeHome();
+    const settingsPath = path.join(claudeHome, 'settings.json');
+    if (!fs.existsSync(settingsPath)) {
+      return { kind: 'claude', exists: false, filePath: settingsPath, cid: '', email: '', hint: '', baseUrl: '', model: '', mtime: null };
+    }
+    try {
+      const raw = fs.readFileSync(settingsPath, 'utf8');
+      const mtime = fs.statSync(settingsPath).mtime.toISOString();
+      const parsed = safeJsonParse(raw);
+      const env = parsed?.env && typeof parsed.env === 'object' ? parsed.env : {};
+      const apiKey = String(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || '').trim();
+      const baseUrl = String(env.ANTHROPIC_BASE_URL || '').trim();
+      const model = String(env.ANTHROPIC_MODEL || '').trim();
+      const cid = apiKey ? computeCanonicalIdentity({ modelGroup: 'claude', baseUrl, apiKey }) : '';
+      return {
+        kind: 'claude',
+        exists: true,
+        filePath: settingsPath,
+        cid,
+        email: '',
+        hint: model || baseUrl || (apiKey ? maskSecret(apiKey) : '已检测到 settings.json'),
+        baseUrl,
+        model,
+        mtime
+      };
+    } catch {
+      return { kind: 'claude', exists: true, filePath: settingsPath, cid: '', email: '', hint: 'settings.json 解析失败', baseUrl: '', model: '', mtime: null };
+    }
+  }
+  return { kind, exists: false, filePath: '', cid: '' };
+}
+
+function resolveAccountCanonicalIdentity(acc) {
+  if (!acc) return '';
+  if (acc.canonicalIdentity) return acc.canonicalIdentity;
+  try {
+    const sec = readAccountSecret(acc.id);
+    if (acc.accountType === 'cli_codex') {
+      return computeCanonicalIdentity({
+        modelGroup: 'codex',
+        userId: acc.userId,
+        emailOrLabel: acc.emailOrLabel,
+        apiKey: sec.apiKey,
+        codexAuthRaw: sec.codexAuthRaw
+      });
+    }
+    if (acc.accountType === 'cli_claude') {
+      const envKey = sec.claudeEnv?.ANTHROPIC_API_KEY || sec.claudeEnv?.ANTHROPIC_AUTH_TOKEN || '';
+      const envBase = sec.claudeEnv?.ANTHROPIC_BASE_URL || acc.baseUrl || '';
+      return computeCanonicalIdentity({
+        modelGroup: 'claude',
+        baseUrl: envBase,
+        apiKey: sec.apiKey || envKey
+      });
+    }
+  } catch {}
+  return '';
+}
+
+function overlayLiveDiskActiveState(accounts) {
+  const liveCodex = getLiveCliDiskIdentity('codex');
+  const liveClaude = getLiveCliDiskIdentity('claude');
+  for (const acc of accounts) {
+    if (acc.accountType === 'cli_codex') {
+      const cid = resolveAccountCanonicalIdentity(acc);
+      const needsCidSave = Boolean(cid && !acc.canonicalIdentity);
+      if (needsCidSave) acc.canonicalIdentity = cid;
+      const matched = Boolean(liveCodex.cid && cid && liveCodex.cid === cid);
+      const needsActiveSave = Boolean(acc.isActive) !== matched;
+      acc.isActive = matched;
+      acc.activeSource = 'live_cli_disk';
+      acc.diskVerified = matched;
+      if (needsCidSave || needsActiveSave) {
+        try { writeAccountRecord(acc); } catch {}
+      }
+    } else if (acc.accountType === 'cli_claude') {
+      const cid = resolveAccountCanonicalIdentity(acc);
+      const needsCidSave = Boolean(cid && !acc.canonicalIdentity);
+      if (needsCidSave) acc.canonicalIdentity = cid;
+      const matched = Boolean(liveClaude.cid && cid && liveClaude.cid === cid);
+      const needsActiveSave = Boolean(acc.isActive) !== matched;
+      acc.isActive = matched;
+      acc.activeSource = 'live_cli_disk';
+      acc.diskVerified = matched;
+      if (needsCidSave || needsActiveSave) {
+        try { writeAccountRecord(acc); } catch {}
+      }
+    } else if (acc.accountType === 'ide_profile') {
+      acc.isActive = false;
+      acc.activeSource = 'ide_profile';
+      acc.diskVerified = false;
+    } else {
+      acc.activeSource = 'gateway_pool';
+      acc.diskVerified = false;
+    }
+  }
+  return accounts;
+}
+
+export function listRawAccounts() {
+  return overlayLiveDiskActiveState(readStoredAccountsRaw());
+}
+
 export function getRawAccount(id) {
   try {
     const file = path.join(getAccountDir(id), 'account.json');
     if (!fs.existsSync(file)) return null;
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    const acc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!acc || !acc.id) return null;
+    overlayLiveDiskActiveState([acc]);
+    return acc;
   } catch {
     return null;
   }
@@ -265,6 +409,8 @@ export function sanitizeAccount(acc) {
     quotaProxyUsed: acc.quotaProxyUsed || '',
     quotaUpdatedAt: acc.quotaUpdatedAt || null,
     quotaError: acc.quotaError || '',
+    activeSource: acc.activeSource || 'gateway_pool',
+    diskVerified: Boolean(acc.diskVerified),
     gatewayRequests: Number(acc.gatewayRequests) || 0,
     gatewayTokensUsed: Number(acc.gatewayTokensUsed) || 0,
     ...acc,
@@ -303,12 +449,18 @@ function decodeJwtClaim(jwt) {
 }
 
 function extractCodexIdentityFromRaw(rawJson) {
-  const out = { userId: '', email: '', planTag: '', subscriptionUntil: null };
+  const out = { userId: '', accountId: '', email: '', planTag: '', subscriptionUntil: null, authMode: '', apiKey: '' };
   if (!rawJson || typeof rawJson !== 'string') return out;
   try {
     const parsed = safeJsonParse(rawJson);
     const idTok = parsed?.tokens?.id_token || parsed?.id_token || '';
     const accTok = parsed?.tokens?.access_token || parsed?.access_token || '';
+    out.accountId = parsed?.tokens?.account_id || parsed?.account_id || '';
+    if (accTok || idTok) out.authMode = 'OAuth 登录';
+    if (typeof parsed?.OPENAI_API_KEY === 'string' && parsed.OPENAI_API_KEY.trim()) {
+      out.apiKey = parsed.OPENAI_API_KEY.trim();
+      if (!out.authMode) out.authMode = 'API Key';
+    }
     for (const t of [idTok, accTok]) {
       const p = decodeJwtClaim(t);
       if (!p) continue;
@@ -316,6 +468,7 @@ function extractCodexIdentityFromRaw(rawJson) {
       const prof = p['https://api.openai.com/profile'] || {};
       if (!out.email) out.email = p.email || prof.email || p.preferred_username || '';
       if (!out.userId) out.userId = auth.chatgpt_user_id || auth.user_id || p.sub || '';
+      if (!out.accountId && auth.chatgpt_account_id) out.accountId = auth.chatgpt_account_id;
       if (!out.planTag && auth.chatgpt_plan_type) out.planTag = String(auth.chatgpt_plan_type).toUpperCase().slice(0, 10);
       if (!out.subscriptionUntil && auth.chatgpt_subscription_active_until) out.subscriptionUntil = auth.chatgpt_subscription_active_until;
     }
@@ -328,12 +481,19 @@ export function computeCanonicalIdentity({ modelGroup, userId, emailOrLabel, bas
     const fromRaw = extractCodexIdentityFromRaw(codexAuthRaw);
     const uid = (userId || fromRaw.userId || '').trim().toLowerCase();
     const email = (fromRaw.email || (emailOrLabel && emailOrLabel.includes('@') ? emailOrLabel : '')).trim().toLowerCase();
+    const aid = (fromRaw.accountId || '').trim().toLowerCase();
     if (uid) return `codex:uid:${uid}`;
     if (email) return `codex:email:${email}`;
+    if (aid) return `codex:aid:${aid}`;
+    const effKey = (fromRaw.apiKey || apiKey || '').trim();
+    if (effKey) {
+      const kh = crypto.createHash('sha256').update(effKey).digest('hex').slice(0, 16);
+      return `codex:apikey:${kh}`;
+    }
   }
   if (modelGroup === 'claude' && apiKey && apiKey.trim()) {
     const kh = crypto.createHash('sha256').update(apiKey.trim()).digest('hex').slice(0, 12);
-    return `claude:${(baseUrl || '').trim().toLowerCase()}:${kh}`;
+    return `claude:${normalizeAnthropicBaseUrl(baseUrl)}:${kh}`;
   }
   return '';
 }
@@ -346,8 +506,9 @@ export function createAccountRecord(input, secretPayload = null) {
   const id = newId('acc');
   const accountType = input.accountType || (pDef.cliKind === 'codex' ? 'cli_codex' : pDef.cliKind === 'claude' ? 'cli_claude' : pDef.category === 'ide' ? 'ide_profile' : 'api_gateway');
 
-  const existing = listRawAccounts();
+  const existing = readStoredAccountsRaw();
   const peers = existing.filter(a => a.modelGroup === groupId);
+  const isCliManaged = accountType === 'cli_codex' || accountType === 'cli_claude';
 
   let fp = '';
   if (secretPayload) {
@@ -369,7 +530,7 @@ export function createAccountRecord(input, secretPayload = null) {
 
   if (existingMatch) {
     if (input.upsertOnSameIdentity) {
-      if (input.setActive) {
+      if (!isCliManaged && accountType !== 'ide_profile' && input.setActive) {
         for (const p of peers) {
           if (p.id !== existingMatch.id && p.isActive) {
             p.isActive = false;
@@ -392,19 +553,27 @@ export function createAccountRecord(input, secretPayload = null) {
       if (secretPayload && Object.keys(secretPayload).length > 0) {
         writeAccountSecret(existingMatch.id, secretPayload);
       }
-      return Object.assign({ ...existingMatch }, { _wasUpdated: true });
+      const liveFresh = getRawAccount(existingMatch.id) || existingMatch;
+      return Object.assign({ ...liveFresh }, { _wasUpdated: true });
     }
     if (!input.allowDuplicate) {
       throw new Error(`检测到重复账号或凭据（指纹 ${fp || cid}），已存在账号「${existingMatch.name}」，已阻止重复导入。`);
     }
   }
 
-  const makeActive = peers.length === 0 || Boolean(input.setActive);
-  if (makeActive) {
-    for (const p of peers) {
-      if (p.isActive) {
-        p.isActive = false;
-        writeAccountRecord(p);
+  // CLI accounts NEVER fake isActive=true on import; their active status is strictly determined by live disk auth!
+  let makeActive = false;
+  if (isCliManaged) {
+    const liveDisk = getLiveCliDiskIdentity(accountType === 'cli_codex' ? 'codex' : 'claude');
+    makeActive = Boolean(liveDisk.cid && cid && liveDisk.cid === cid);
+  } else if (accountType === 'api_gateway') {
+    makeActive = peers.length === 0 || Boolean(input.setActive);
+    if (makeActive) {
+      for (const p of peers) {
+        if (p.isActive) {
+          p.isActive = false;
+          writeAccountRecord(p);
+        }
       }
     }
   }
@@ -506,8 +675,9 @@ export function deleteAccountRecord(id) {
   secureWipeFile(path.join(dir, 'vault.enc'));
   fs.rmSync(dir, { recursive: true, force: true });
 
-  if (acc.isActive) {
-    const nextPeer = listRawAccounts().find(a => a.modelGroup === acc.modelGroup);
+  // Only auto-promote next gateway account; NEVER fake-promote CLI accounts whose truth lives on disk!
+  if (acc.isActive && acc.accountType === 'api_gateway') {
+    const nextPeer = readStoredAccountsRaw().find(a => a.modelGroup === acc.modelGroup && a.accountType === 'api_gateway');
     if (nextPeer) {
       nextPeer.isActive = true;
       writeAccountRecord(nextPeer);
@@ -537,7 +707,6 @@ function appendSwitchHistory(record) {
 function applyCodexCliConfig(acc) {
   const codexHome = getCodexHome();
   const authPath = path.join(codexHome, 'auth.json');
-  const cfgPath = path.join(codexHome, 'config.toml');
   const sec = readAccountSecret(acc.id);
   const backups = [];
   const actions = [];
@@ -546,40 +715,34 @@ function applyCodexCliConfig(acc) {
     const b = backupCliFile(authPath, 'codex_auth');
     if (b) backups.push(b);
     writeAtomic(authPath, sec.codexAuthRaw);
-    actions.push(`已原子切换 ${authPath}（恢复加密认证快照）`);
+    actions.push(`已原子写入 ${authPath}（恢复加密 OAuth/凭据快照，保留现有 config.toml 不覆盖）`);
   } else if (sec.apiKey && sec.apiKey.trim()) {
     const b = backupCliFile(authPath, 'codex_auth');
     if (b) backups.push(b);
     writeAtomic(authPath, JSON.stringify({ OPENAI_API_KEY: sec.apiKey.trim() }, null, 2));
-    actions.push(`已写入 ${authPath}（API Key 模式）`);
+    actions.push(`已原子写入 ${authPath}（API Key 模式）`);
   } else {
-    actions.push('该账号未保存凭据，仅更新激活态');
+    throw new Error(`账号「${acc.name}」尚未保存有效的 Codex 凭据，无法切换本机 ~/.codex/auth.json`);
   }
 
-  if (sec.codexConfigToml && sec.codexConfigToml.trim()) {
-    const b = backupCliFile(cfgPath, 'codex_cfg');
-    if (b) backups.push(b);
-    writeAtomic(cfgPath, sec.codexConfigToml);
-    actions.push(`已同步 ${cfgPath}`);
-  } else if (acc.modelName && fs.existsSync(cfgPath)) {
-    const b = backupCliFile(cfgPath, 'codex_cfg');
-    if (b) backups.push(b);
-    let existing = fs.readFileSync(cfgPath, 'utf8');
-    if (/^\s*model\s*=/m.test(existing)) {
-      existing = existing.replace(/^\s*model\s*=\s*["'][^"']*["']/m, `model = "${acc.modelName}"`);
-    } else {
-      existing = `model = "${acc.modelName}"\n` + existing;
-    }
-    writeAtomic(cfgPath, existing);
-    actions.push(`已更新默认模型为 ${acc.modelName}`);
+  // Post-write ground-truth verification against disk!
+  const verified = getLiveCliDiskIdentity('codex');
+  const targetCid = resolveAccountCanonicalIdentity(acc);
+  const verifiedOnDisk = Boolean(verified.exists && verified.cid && (!targetCid || verified.cid === targetCid));
+  if (verifiedOnDisk) {
+    actions.push(`已核验磁盘实际生效身份：${verified.email || verified.cid}`);
   }
-  return { synced: true, targetDir: codexHome, backups, actions };
+  return { synced: true, verifiedOnDisk, targetDir: codexHome, backups, actions };
 }
 
 function applyClaudeCliConfig(acc) {
   const claudeHome = getClaudeHome();
   const settingsPath = path.join(claudeHome, 'settings.json');
   const sec = readAccountSecret(acc.id);
+  const hasSecret = Boolean((sec.apiKey && sec.apiKey.trim()) || (sec.claudeEnv && Object.keys(sec.claudeEnv).length > 0));
+  if (!hasSecret) {
+    throw new Error(`账号「${acc.name}」尚未保存有效的 Claude 凭据，无法切换本机 ~/.claude/settings.json`);
+  }
   let current = {};
   if (fs.existsSync(settingsPath)) {
     try { current = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { current = {}; }
@@ -592,7 +755,16 @@ function applyClaudeCliConfig(acc) {
   if (acc.modelName && acc.modelName.trim()) envBlock.ANTHROPIC_MODEL = acc.modelName.trim();
   current.env = envBlock;
   writeAtomic(settingsPath, JSON.stringify(current, null, 2));
-  return { synced: true, targetDir: claudeHome, backups: b ? [b] : [], actions: [`已安全同步 ${settingsPath} 官方 env 区块`] };
+  const verified = getLiveCliDiskIdentity('claude');
+  const targetCid = resolveAccountCanonicalIdentity(acc);
+  const verifiedOnDisk = Boolean(verified.exists && verified.cid && (!targetCid || verified.cid === targetCid));
+  return {
+    synced: true,
+    verifiedOnDisk,
+    targetDir: claudeHome,
+    backups: b ? [b] : [],
+    actions: [`已安全同步并核验 ${settingsPath} 官方 env 区块`]
+  };
 }
 
 export function launchIdeAccount(acc) {
@@ -615,30 +787,31 @@ export function launchIdeAccount(acc) {
   return { launched: false, reason: `未检测到 ${tool?.name || toolId} 可执行文件，请在“本机雷达”指定路径`, profileDir };
 }
 
-function captureActiveCodexBeforeSwitch(prevActive) {
-  if (!prevActive || prevActive.accountType !== 'cli_codex') return null;
+// Capture rotated OAuth token of WHICHEVER managed Codex account currently lives in ~/.codex/auth.json
+function captureRealDiskCodexBeforeSwitch(allAccounts, targetId) {
   const authPath = path.join(getCodexHome(), 'auth.json');
   if (!fs.existsSync(authPath)) return null;
   try {
     const diskRaw = fs.readFileSync(authPath, 'utf8');
     if (!diskRaw.trim()) return null;
     const diskCid = computeCanonicalIdentity({ modelGroup: 'codex', codexAuthRaw: diskRaw });
-    const prevCid = prevActive.canonicalIdentity || computeCanonicalIdentity({
-      modelGroup: 'codex',
-      userId: prevActive.userId,
-      emailOrLabel: prevActive.emailOrLabel
-    });
-    if (!diskCid || !prevCid || diskCid !== prevCid) return null;
-    const prevSec = readAccountSecret(prevActive.id);
+    if (!diskCid) return null;
+    const realDiskPeer = allAccounts.find(a =>
+      a.accountType === 'cli_codex' &&
+      a.id !== targetId &&
+      resolveAccountCanonicalIdentity(a) === diskCid
+    );
+    if (!realDiskPeer) return null;
+    const prevSec = readAccountSecret(realDiskPeer.id);
     if (prevSec.codexAuthRaw === diskRaw) return null;
-    const merged = writeAccountSecret(prevActive.id, { codexAuthRaw: diskRaw });
+    const merged = writeAccountSecret(realDiskPeer.id, { codexAuthRaw: diskRaw });
     const meta = extractCodexIdentityFromRaw(diskRaw);
-    prevActive.credentialFingerprint = credentialFingerprint(merged);
-    if (meta.planTag) prevActive.planTag = meta.planTag;
-    if (meta.subscriptionUntil) prevActive.subscriptionUntil = meta.subscriptionUntil;
-    prevActive.canonicalIdentity = diskCid;
-    writeAccountRecord(prevActive);
-    return `切出前已自动回写「${prevActive.name}」在磁盘上的最新 OAuth Token，切回时不掉登录态`;
+    realDiskPeer.credentialFingerprint = credentialFingerprint(merged);
+    if (meta.planTag) realDiskPeer.planTag = meta.planTag;
+    if (meta.subscriptionUntil) realDiskPeer.subscriptionUntil = meta.subscriptionUntil;
+    realDiskPeer.canonicalIdentity = diskCid;
+    writeAccountRecord(realDiskPeer);
+    return `切出前已自动回写本机生效账号「${realDiskPeer.name}」的最新 OAuth Token，切回时不掉登录态`;
   } catch {
     return null;
   }
@@ -649,28 +822,46 @@ export function switchAccount(id, options = {}) {
   const target = all.find(a => a.id === id);
   if (!target) throw new Error('目标账号不存在');
 
+  const isCliManaged = target.accountType === 'cli_codex' || target.accountType === 'cli_claude';
   const prevActive = all.find(a => a.modelGroup === target.modelGroup && a.isActive) || null;
   const shouldSyncCli = options.syncCli !== false && target.syncCliOnSwitch;
   let preSwitchCaptureNote = null;
-  if (shouldSyncCli && target.accountType === 'cli_codex' && prevActive && prevActive.id !== target.id) {
-    preSwitchCaptureNote = captureActiveCodexBeforeSwitch(prevActive);
-  }
 
-  for (const a of all) {
+  // 1. Perform REAL disk switch FIRST (if CLI write fails, nothing in metadata lies!)
+  let cliSync = { synced: false, verifiedOnDisk: false, actions: [] };
+  let ideLaunch = null;
+  if (isCliManaged) {
+    if (!shouldSyncCli) {
+      throw new Error('该 CLI 账号已关闭「切号时同步写入本机 CLI 配置」，为避免界面与本机实际账号不一致，已拒绝空切；请先在编辑中开启 CLI 同步。');
+    }
+    if (target.accountType === 'cli_codex') {
+      preSwitchCaptureNote = captureRealDiskCodexBeforeSwitch(all, target.id);
+      cliSync = applyCodexCliConfig(target);
+    } else if (target.accountType === 'cli_claude') {
+      cliSync = applyClaudeCliConfig(target);
+    }
+  } else if (target.accountType === 'ide_profile' && options.launchIde !== false) {
+    ideLaunch = launchIdeAccount(target);
+  }
+  if (preSwitchCaptureNote) cliSync.actions = [preSwitchCaptureNote, ...(cliSync.actions || [])];
+
+  // 2. Update persisted records (for CLI accounts, isActive matches verified real disk state)
+  const storedAll = readStoredAccountsRaw();
+  const now = new Date().toISOString();
+  for (const a of storedAll) {
     if (a.modelGroup === target.modelGroup) {
-      const nextActive = a.id === target.id;
-      if (a.isActive !== nextActive) {
+      const nextActive = a.id === target.id && (target.accountType !== 'ide_profile');
+      if (a.id === target.id) {
         a.isActive = nextActive;
+        a.lastSwitchedAt = now;
+        a.switchCount = (a.switchCount || 0) + 1;
+        writeAccountRecord(a);
+      } else if (a.isActive) {
+        a.isActive = false;
         writeAccountRecord(a);
       }
     }
   }
-
-  const now = new Date().toISOString();
-  target.isActive = true;
-  target.lastSwitchedAt = now;
-  target.switchCount = (target.switchCount || 0) + 1;
-  writeAccountRecord(target);
 
   if (target.accountType !== 'ide_profile') {
     const settings = loadSettings();
@@ -678,27 +869,22 @@ export function switchAccount(id, options = {}) {
     saveSettings(settings);
   }
 
-  let cliSync = { synced: false, actions: [] };
-  let ideLaunch = null;
-  if (shouldSyncCli && target.accountType === 'cli_codex') cliSync = applyCodexCliConfig(target);
-  else if (shouldSyncCli && target.accountType === 'cli_claude') cliSync = applyClaudeCliConfig(target);
-  else if (target.accountType === 'ide_profile' && options.launchIde !== false) ideLaunch = launchIdeAccount(target);
-  if (preSwitchCaptureNote) cliSync.actions = [preSwitchCaptureNote, ...(cliSync.actions || [])];
-
+  const liveAfter = getRawAccount(target.id) || target;
   const record = {
     id: newId('sw'),
     ts: now,
     modelGroup: target.modelGroup,
     fromId: prevActive?.id || null,
-    fromName: prevActive?.name || '无',
+    fromName: prevActive?.name || (isCliManaged ? '本机原登录态' : '无'),
     toId: target.id,
     toName: target.name,
     reason: options.reason || 'manual',
     cliSynced: cliSync.synced,
+    verifiedOnDisk: Boolean(cliSync.verifiedOnDisk),
     actions: cliSync.actions
   };
   appendSwitchHistory(record);
-  return { ok: true, switched: record, account: sanitizeAccount(target), cliSync, ideLaunch };
+  return { ok: true, switched: record, account: sanitizeAccount(liveAfter), cliSync, ideLaunch };
 }
 
 export function cycleNextAccount(modelGroup, options = {}) {
