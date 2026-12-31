@@ -1,0 +1,17 @@
+{
+  "product": "mita-cockpit",
+  "channel": "stable",
+  "latestVersion": "3.2.0",
+  "minSupportedVersion": "3.0.0",
+  "publishedAt": "2026-12-31",
+  "releaseNotes": [
+    "全平台正式发布：Windows (Inno Setup + Portable) / macOS (Apple Silicon & Intel) / Linux (x64 & ARM64 .deb/.tar.gz)",
+    "本机同模型多账号独立目录 AES-256-GCM 封装，纯 Node.js 本机用户绑定加密零攻击性架构",
+    "默认浏览器隐私模式官方登录、规范身份 Upsert 与切出前自动回写最新 OAuth Token",
+    "14 个官方矢量厂商图标、袖珍米塔桌面图标、《MiSide》4K 原版衣柜与 3 连点衣柜打响指彩蛋",
+    "接入米塔公告管理台，与米塔检测保持一致的双源远程公告与顶部横幅体验"
+  ],
+  "downloadPageUrl": "https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest",
+  "sha256": "25d298bde510f33942fa7f9625ec0be944401181b9658e29b1538b7e08477e6e",
+  "forceUpdate": false
+}

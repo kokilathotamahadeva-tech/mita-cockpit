@@ -1,0 +1,30 @@
+# User local encrypted accounts, master key, CLI backups, settings, logs & browser profiles (NEVER commit!)
+/data/
+*.enc
+.vault.key
+*.sqlite
+*.db
+*.log
+
+# Compiled binaries, bundled runtimes & release artifacts (distributed via GitHub Releases)
+runtime/
+dist/
+release/
+*.exe
+*.zip
+*.tar.gz
+*.deb
+*.msi
+launcher/cockpit.ico
+launcher/AppIcon.icns
+installer/*.exe
+installer/*.zip
+
+# OS & Editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+node_modules/
+.env
+.env.*

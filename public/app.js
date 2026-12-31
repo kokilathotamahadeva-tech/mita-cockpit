@@ -1,0 +1,1740 @@
+(() => {
+  const { ui, brand } = window.MitaIcons;
+
+  const S = {
+    page: 'dashboard', // 'dashboard' | 'accounts'
+    subtab: 'grid',    // 'grid' | 'gateway' | 'radar' | 'settings' | 'rea'
+    platform: 'codex', // 'all' or platform id
+    viewMode: 'card',
+    privacyMode: false,
+    showGwKey: false,
+    hiddenDashPlatforms: new Set(),
+    selectedIds: new Set(),
+    boot: null,
+    reaLoaded: false,
+    loginPollTimer: null,
+    activeLoginSessionId: null
+  };
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const fmtNum = n => (Number(n) || 0).toLocaleString('zh-CN');
+  function fmtBytes(b) {
+    const n = Number(b) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+    return `${(n / 1024 ** 3).toFixed(2)} GB`;
+  }
+  function fmtShortTime(iso) {
+    if (!iso) return '尚未切换';
+    const d = new Date(iso);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  function fmtCountdown(iso) {
+    if (!iso) return '未设置';
+    const diff = new Date(iso).getTime() - Date.now();
+    if (diff <= 0) return '已到重置点';
+    const sec = Math.floor(diff / 1000);
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m ${sec % 60}s`;
+  }
+  function maskText(txt) {
+    if (!S.privacyMode || !txt) return txt;
+    if (txt.length <= 4) return '••••';
+    return txt.slice(0, 3) + '••••••' + txt.slice(-2);
+  }
+  function fmtSubDays(iso) {
+    if (!iso) return '';
+    const diff = new Date(iso).getTime() - Date.now();
+    const days = Math.ceil(diff / 86400000);
+    return days > 0 ? `订阅有效期 ${days}天` : '订阅已到期';
+  }
+  function remCls(pct) {
+    if (pct == null) return '';
+    return pct >= 60 ? 'ok' : pct >= 25 ? 'mid' : 'low';
+  }
+  function bestRemaining(acc) {
+    const vals = [acc.primaryRemainingPct, acc.secondaryRemainingPct].filter(v => typeof v === 'number');
+    return vals.length ? Math.min(...vals) : -1;
+  }
+
+  function toast(msg, kind = 'info') {
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    $('toastStack').appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+  }
+
+  async function api(url, opts = {}) {
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+        body: opts.body ? JSON.stringify(opts.body) : undefined
+      });
+    } catch (err) {
+      throw new Error('无法连接本地米塔驾驶舱服务（后台可能已退出）。请重新双击「米塔驾驶舱」启动后再刷新操作。');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function openModal(title, bodyHtml, buttons = [], wide = false) {
+    $('modalCard').classList.toggle('wide', wide);
+    $('modalTitle').textContent = title;
+    $('modalBody').innerHTML = bodyHtml;
+    const foot = $('modalFoot');
+    foot.innerHTML = '';
+    for (const b of buttons) {
+      const btn = document.createElement('button');
+      btn.className = b.className || 'pill-btn';
+      btn.textContent = b.label;
+      btn.onclick = () => b.onClick();
+      foot.appendChild(btn);
+    }
+    $('modalBackdrop').classList.remove('hidden');
+  }
+  function closeModal() {
+    if (S.loginPollTimer) { clearInterval(S.loginPollTimer); S.loginPollTimer = null; }
+    if (S.activeLoginSessionId) {
+      const sid = S.activeLoginSessionId;
+      S.activeLoginSessionId = null;
+      api(`/api/import/official-login/${encodeURIComponent(sid)}/cancel`, { method: 'POST', body: {} }).catch(() => {});
+    }
+    $('modalBackdrop').classList.add('hidden');
+  }
+
+  function hydrateStaticIcons() {
+    $('btnDashHelp').innerHTML = ui('info', 'svg-ico-sm');
+    $('icoBell').innerHTML = ui('bell', 'svg-ico-sm');
+    $('icoSearch').innerHTML = ui('search', 'svg-ico-sm');
+    $('btnViewCard').innerHTML = ui('grid', 'svg-ico-sm');
+    $('btnViewList').innerHTML = ui('list', 'svg-ico-sm');
+    $('btnOpenImportModal').innerHTML = ui('plus');
+    $('btnExportVaultAll').innerHTML = ui('upload');
+    $('btnTogglePrivacy').innerHTML = ui('eye');
+    $('btnRefreshGrid').innerHTML = ui('refresh');
+    $('btnStripRefresh').innerHTML = ui('refresh', 'svg-ico-sm');
+    $('btnCloseModal').innerHTML = ui('x');
+  }
+
+  function renderRail() {
+    const { platforms, settings, gateway } = S.boot;
+    const pinnedIds = settings.railPlatforms || ['codex', 'claude', 'gemini', 'deepseek', 'cursor', 'workbuddy', 'hub'];
+
+    const dashBtn = `<button class="rail-ico ${S.page === 'dashboard' ? 'active' : ''}" data-go-dashboard="1" title="仪表盘">${ui('gauge')}</button>`;
+    const platBtns = pinnedIds.map(id => {
+      const p = platforms.find(x => x.id === id);
+      if (!p) return '';
+      const active = S.page === 'accounts' && S.subtab === 'grid' && S.platform === p.id;
+      return `<button class="rail-ico ${active ? 'active' : ''}" data-open-platform="${esc(p.id)}" title="${esc(p.fullName)}">${brand(p.id, 21)}</button>`;
+    }).join('');
+    const allBtn = `<button class="rail-ico ${S.page === 'accounts' && S.subtab === 'grid' && S.platform === 'all' ? 'active' : ''}" data-open-platform="all" title="全部平台账号">${ui('grid')}</button>`;
+    $('railPlatforms').innerHTML = dashBtn + platBtns + allBtn;
+
+    $('railBottom').innerHTML = `
+      <button class="rail-ico ${S.page === 'accounts' && S.subtab === 'gateway' ? 'active' : ''}" data-open-subtab="gateway" title="本地多模型网关"><span class="rail-dot ${gateway.running ? 'on' : ''}"></span>${ui('zap')}</button>
+      <button class="rail-ico ${S.page === 'accounts' && S.subtab === 'radar' ? 'active' : ''}" data-open-subtab="radar" title="本机 AI 工具雷达">${ui('radar')}</button>
+      <button class="rail-ico ${S.page === 'accounts' && S.subtab === 'rea' ? 'active' : ''}" data-open-subtab="rea" title="REA 静态拆解档案">${ui('fileText')}</button>
+      <button class="rail-ico" id="btnRailTheme" title="切换浅色磨砂 / 深色主题">${ui('moon')}</button>
+      <button class="rail-ico ${S.page === 'accounts' && S.subtab === 'settings' ? 'active' : ''}" data-open-subtab="settings" title="设置与快照备份">${ui('settings')}</button>
+    `;
+  }
+
+  function showDashboard() {
+    S.page = 'dashboard';
+    $('view-dashboard').classList.add('active');
+    $('view-accounts').classList.remove('active');
+    renderRail();
+    renderDashboard();
+  }
+
+  function showAccountsPage(platformId = S.platform, subtab = 'grid') {
+    S.page = 'accounts';
+    S.platform = platformId;
+    S.subtab = subtab;
+    $('view-dashboard').classList.remove('active');
+    $('view-accounts').classList.add('active');
+    document.querySelectorAll('.sub-tab').forEach(b => b.classList.toggle('active', b.dataset.subtab === subtab));
+    document.querySelectorAll('.subtab-panel').forEach(p => p.classList.toggle('active', p.id === `subtab-${subtab}`));
+    renderRail();
+    renderAccountsHeader();
+    if (subtab === 'grid') renderAccountsGrid();
+    if (subtab === 'gateway') renderGatewayTab();
+    if (subtab === 'radar') renderRadarTab();
+    if (subtab === 'settings') renderSettingsTab();
+    if (subtab === 'rea' && !S.reaLoaded) loadReaReport();
+  }
+
+  // =========================================================================
+  // VIEW 1: COCKPIT DASHBOARD (Screenshot 4 & 5!)
+  // =========================================================================
+  function renderDashboard() {
+    const { platforms, accounts, settings, gateway } = S.boot;
+    const vis = new Set(settings.visiblePlatforms || platforms.map(p => p.id));
+
+    // Quota Alert Banner (ONLY on real fetched low-remaining quota <= threshold!)
+    const thr = settings.brand.alertThresholdPct ?? 20;
+    const hot = accounts.filter(a => a.isActive && (
+      (typeof a.primaryRemainingPct === 'number' && a.primaryRemainingPct <= thr) ||
+      (typeof a.secondaryRemainingPct === 'number' && a.secondaryRemainingPct <= thr)
+    ));
+    const ab = $('dashAlertBanner');
+    if (hot.length > 0) {
+      ab.classList.remove('hidden');
+      ab.textContent = `额度偏低预警（剩余 ≤ ${thr}%）：` + hot.map(a => `${a.name} (5h:${a.primaryRemainingPct ?? '--'}% / 周:${a.secondaryRemainingPct ?? '--'}%)`).join('；') + ' — 建议切换备用号';
+    } else ab.classList.add('hidden');
+
+    // 4-Column Stat Tiles
+    const poolCount = accounts.filter(a => a.accountType !== 'ide_profile' && a.inGatewayPool !== false).length;
+    let tilesHtml = `
+      <div class="stat-tile" data-open-platform="all">
+        <div class="tile-icon-box" style="background:#e8f1ff;color:#2563eb">${ui('users')}</div>
+        <div class="tile-meta">
+          <div class="tile-label">账号总数</div>
+          <div class="tile-val">${accounts.length}</div>
+        </div>
+      </div>
+      <div class="stat-tile" data-open-subtab="gateway">
+        <div class="tile-icon-box" style="background:#fff7ed">${brand('hub', 22)}</div>
+        <div class="tile-meta">
+          <div class="tile-label">本地 API 网关池</div>
+          <div class="tile-val">${poolCount}</div>
+        </div>
+        <span class="tile-plus" style="${gateway.running ? 'background:#e7faee;color:#16a34a' : ''}">${gateway.running ? '运行中' : '已停'}</span>
+      </div>
+    `;
+
+    for (const p of platforms) {
+      if (!vis.has(p.id)) continue;
+      const cnt = accounts.filter(a => a.modelGroup === p.id).length;
+      const standby = Math.max(0, cnt - 1);
+      tilesHtml += `
+        <div class="stat-tile" data-open-platform="${esc(p.id)}">
+          <div class="tile-icon-box" style="background:${esc(p.tint)}">${brand(p.id, 22)}</div>
+          <div class="tile-meta">
+            <div class="tile-label">${esc(p.name)}</div>
+            <div class="tile-val">${cnt}</div>
+          </div>
+          ${standby > 0 ? `<span class="tile-plus">+${standby}</span>` : ''}
+        </div>
+      `;
+    }
+    $('dashStatTiles').innerHTML = tilesHtml;
+
+    // Per-Platform Side-by-Side Cards: ONLY show platforms with real imported accounts, or clean welcome empty state!
+    const activePlatforms = platforms.filter(p => vis.has(p.id) && accounts.some(a => a.modelGroup === p.id));
+    if (activePlatforms.length === 0) {
+      const cli = S.boot.cliStatus;
+      $('dashPlatformSections').innerHTML = `
+        <div class="empty-state-card">
+          <img class="empty-chibi-img" src="/mita/chibi.png" alt="袖珍米塔" draggable="false" />
+          <div class="empty-title">尚未导入任何账号</div>
+          <div class="empty-sub">米塔驾驶舱严格遵循<strong>零假数据原则</strong>：绝不预置或虚构不存在的账号与额度。请像 Cockpit Tools 一样，手动导入你自己的真实账号开始管理与一键切换。</div>
+          <div class="row-gap" style="margin-top:8px">
+            <button class="empty-cta" data-quick-import="codex">${ui('plus', 'svg-ico-sm')} 添加 Codex 账号</button>
+            <button class="pill-btn" data-quick-import="claude">添加 Claude 账号</button>
+            <button class="pill-btn" data-quick-import="gemini">添加 Gemini / API 账号</button>
+          </div>
+          ${cli.codex.hasAuth ? `
+            <div class="empty-detect-hint">
+              <span>检测到本机存在 <code>${esc(cli.codex.dir)}\\auth.json</code>（${esc(cli.codex.hint)}），尚未导入</span>
+              <button class="btn-blue btn-sm" id="btnDashQuickImportCodex">一键安全纳管到米塔</button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+      const qBtn = $('btnDashQuickImportCodex');
+      if (qBtn) {
+        qBtn.onclick = async () => {
+          qBtn.disabled = true; qBtn.textContent = '正在加密纳管并拉取真实额度...';
+          try {
+            const r = await api('/api/import/cli', { method: 'POST', body: { kind: 'codex', name: '' } });
+            await refreshBootstrap(true);
+            toast(r.item.wasUpdated ? `已同步刷新现有账号最新登录态：${r.item.name}` : `已安全纳管真实 Codex 账号：${r.item.name}`, 'ok');
+          } catch (err) {
+            qBtn.disabled = false; qBtn.textContent = '一键安全纳管到米塔';
+            toast(err.message, 'err');
+          }
+        };
+      }
+      return;
+    }
+
+    $('dashPlatformSections').innerHTML = activePlatforms.map(p => {
+      const peers = accounts.filter(a => a.modelGroup === p.id);
+      const current = peers.find(a => a.isActive) || peers[0] || null;
+      const standbys = peers.filter(a => !current || a.id !== current.id)
+        .sort((a, b) => bestRemaining(b) - bestRemaining(a));
+      const recommended = standbys[0] || null;
+      const hidden = S.hiddenDashPlatforms.has(p.id);
+
+      const renderMiniSlot = (acc, isRec) => {
+        if (!acc) return `<div class="compare-slot empty-slot">${isRec ? '暂无更好推荐（可点击下方添加备用号）' : '无账号'}</div>`;
+        const pCls = acc.planTag === 'PRO' ? 'pro' : acc.planTag === 'API' ? 'api' : '';
+        const hasRealQ = typeof acc.primaryRemainingPct === 'number' || typeof acc.secondaryRemainingPct === 'number';
+        return `
+          <div class="compare-slot">
+            <div class="compare-slot-top">
+              <span class="compare-slot-name" title="${esc(acc.name)}">${esc(maskText(acc.name))}</span>
+              <span class="badge-plan ${pCls}">${esc(acc.planTag)}</span>
+            </div>
+            ${hasRealQ ? `
+              ${typeof acc.primaryRemainingPct === 'number' ? `
+                <div class="q-col">
+                  <div class="q-head"><span>5h</span><span class="q-pct ${remCls(acc.primaryRemainingPct)}">${acc.primaryRemainingPct}%</span></div>
+                  <div class="q-track"><div class="q-fill ${remCls(acc.primaryRemainingPct)}" style="width:${acc.primaryRemainingPct}%"></div></div>
+                  <div class="q-cd" data-cd="${esc(acc.primaryResetAt || '')}">${acc.primaryResetAt ? fmtCountdown(acc.primaryResetAt) : ''}</div>
+                </div>` : ''}
+              ${typeof acc.secondaryRemainingPct === 'number' ? `
+                <div class="q-col">
+                  <div class="q-head"><span>Weekly</span><span class="q-pct ${remCls(acc.secondaryRemainingPct)}">${acc.secondaryRemainingPct}%</span></div>
+                  <div class="q-track"><div class="q-fill ${remCls(acc.secondaryRemainingPct)}" style="width:${acc.secondaryRemainingPct}%"></div></div>
+                  <div class="q-cd" data-cd="${esc(acc.secondaryResetAt || '')}">${acc.secondaryResetAt ? fmtCountdown(acc.secondaryResetAt) : ''}</div>
+                </div>` : ''}
+            ` : `
+              <div class="q-unknown-row">
+                <span>${acc.quotaError ? esc(acc.quotaError) : acc.gatewayRequests > 0 ? `网关实测：${acc.gatewayRequests} 次 / ${fmtNum(acc.gatewayTokensUsed)} Tokens` : '尚未拉取真实额度（点右下角 ↻ 刷新）'}</span>
+              </div>
+            `}
+            <div class="compare-slot-foot">
+              <span class="muted-small">${esc(acc.modelName)}</span>
+              <div class="mini-ico-row">
+                <button class="mini-ico-btn act-play" data-switch="${esc(acc.id)}" title="${isRec ? '一键切换为此推荐账号' : '重新同步当前账号'}">${ui('play', 'svg-ico-sm')}</button>
+                <button class="mini-ico-btn" data-ping="${esc(acc.id)}" title="刷新真实额度与连通性">${ui('refresh', 'svg-ico-sm')}</button>
+                <button class="mini-ico-btn" data-editacc="${esc(acc.id)}" title="编辑账号">${ui('tag', 'svg-ico-sm')}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      return `
+        <div class="plat-section-card">
+          <div class="plat-sec-head">
+            <div class="plat-sec-title">
+              ${brand(p.id, 22)}
+              <span>${esc(p.name)}</span>
+              <span class="mini-tag">${peers.length} 个账号</span>
+            </div>
+            <div class="row-gap">
+              <button class="pill-btn" data-refresh-group="${esc(p.id)}">${ui('refresh', 'svg-ico-sm')} 刷新</button>
+              <button class="icon-sq" data-toggle-dash-hide="${esc(p.id)}" title="折叠/展开">${ui(hidden ? 'eye' : 'eyeOff', 'svg-ico-sm')}</button>
+            </div>
+          </div>
+          ${hidden ? '' : `
+            <div class="plat-compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">${ui('clock', 'svg-ico-sm')} 当前账户</div>
+                ${renderMiniSlot(current, false)}
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label">${ui('sparkle', 'svg-ico-sm')} 推荐账号</div>
+                ${renderMiniSlot(recommended, true)}
+              </div>
+            </div>
+            <button class="view-all-bar" data-open-platform="${esc(p.id)}">查看所有 ${esc(p.name)} 账号</button>
+          `}
+        </div>
+      `;
+    }).join('');
+  }
+
+  // =========================================================================
+  // VIEW 2: ACCOUNT MANAGEMENT (Screenshot 1 & 3!)
+  // =========================================================================
+  function renderUpdateIndicators() {
+    const upd = S.boot.updateStatus;
+    const ver = S.boot.appVersion || '3.2.0';
+    const hasNew = Boolean(upd && upd.hasUpdate && !upd.isSkipped);
+    const railPill = $('btnRailUpdatePill');
+    if (railPill) {
+      railPill.classList.toggle('hidden', !hasNew);
+      if (hasNew) railPill.title = `发现新版本 v${upd.latestVersion}，点击更新`;
+    }
+    const dashBtn = $('btnDashUpdate');
+    if (dashBtn) {
+      dashBtn.textContent = hasNew ? `有新版 v${upd.latestVersion}` : `检查更新 (v${ver})`;
+    }
+    const vp = $('versionPill');
+    if (vp) vp.classList.toggle('has-update', hasNew);
+    if (document.documentElement.getAttribute('data-crazy-mita') !== '1') {
+      const gw = S.boot.gateway;
+      $('versionText').textContent = hasNew
+        ? `有新版本 v${upd.latestVersion}`
+        : (gw.running ? `桌面版 v${ver} · 网关 :${gw.port}` : `桌面版 v${ver}`);
+    }
+  }
+
+  function renderAccountsHeader() {
+    const { platforms } = S.boot;
+    renderUpdateIndicators();
+    $('platPillIco').innerHTML = S.platform === 'all' ? ui('grid', 'svg-ico-sm') : brand(S.platform, 18);
+    const sel = $('platformSelectPill');
+    const opts = [{ id: 'all', name: '全部平台' }].concat(platforms.map(p => ({ id: p.id, name: p.name })));
+    sel.innerHTML = opts.map(o => `<option value="${esc(o.id)}" ${o.id === S.platform ? 'selected' : ''}>${esc(o.name)}</option>`).join('');
+  }
+
+  function getFilteredAccounts() {
+    const kw = ($('accountSearch').value || '').trim().toLowerCase();
+    const flt = $('accountFilterSel').value;
+    const sortBy = $('accountSortSel').value;
+
+    let list = S.boot.accounts.filter(a => {
+      if (S.platform !== 'all' && a.modelGroup !== S.platform) return false;
+      if (flt === 'active' && !a.isActive) return false;
+      if (flt === 'pool' && !a.inGatewayPool) return false;
+      if (flt === 'encrypted' && !a.encryptedAtRest) return false;
+      if (kw && !`${a.name} ${a.emailOrLabel} ${a.modelName} ${a.notes} ${a.planTag}`.toLowerCase().includes(kw)) return false;
+      return true;
+    });
+
+    list.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      if (sortBy === 'remaining') return bestRemaining(b) - bestRemaining(a);
+      if (sortBy === 'switched') return new Date(b.lastSwitchedAt || 0).getTime() - new Date(a.lastSwitchedAt || 0).getTime();
+      if (sortBy === 'created') return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      return (a.priority || 99) - (b.priority || 99);
+    });
+    return list;
+  }
+
+  function buildApiServiceCard() {
+    const { gateway, settings, accounts, platforms } = S.boot;
+    const pDef = platforms.find(p => p.id === S.platform);
+    const label = S.platform === 'all' ? '全部模型' : (pDef?.name || S.platform);
+    const peers = accounts.filter(a => (S.platform === 'all' ? a.accountType !== 'ide_profile' : a.modelGroup === S.platform));
+    const poolCount = peers.filter(a => a.inGatewayPool !== false && a.accountType !== 'ide_profile').length;
+    const activeAcc = peers.find(a => a.isActive) || peers[0];
+    const keyDisplay = S.showGwKey ? (gateway.localApiKey || 'sk-mita-local') : `${(gateway.localApiKey || 'sk-mita-local').slice(0, 10)}••••••••••`;
+    const knownVals = peers.map(a => a.secondaryRemainingPct).filter(v => typeof v === 'number');
+    const avgSummary = knownVals.length
+      ? `周均剩余 ${Math.round(knownVals.reduce((s, v) => s + v, 0) / knownVals.length)}%`
+      : '待刷新实时额度';
+
+    return `
+      <div class="cp-card">
+        <div class="cp-card-head">
+          <div class="cp-head-left"><span class="cp-title">API 服务</span></div>
+          <div class="cp-head-right">
+            <button class="micro-pill" data-subtab-jump="gateway">${ui('zap', 'svg-ico-sm')} 实例网关</button>
+            <button class="${gateway.running ? 'badge-running' : 'badge-stopped'}" data-gw-toggle="1">${gateway.running ? '运行中' : '已停止'}</button>
+          </div>
+        </div>
+
+        <div class="cp-sub-meta-row">
+          <button class="micro-pill ${settings.gateway.autoFailoverOn429 ? 'in-pool' : ''}" data-toggle-failover="1">${ui('shield', 'svg-ico-sm')} 429 自动切号：${settings.gateway.autoFailoverOn429 ? '开启' : '关闭'}</button>
+          <span class="mini-tag">仅本机 127.0.0.1</span>
+        </div>
+
+        <div class="api-kv-row">
+          <div class="api-kv-left"><span class="mini-tag">本机</span><span class="api-mono">${esc(gateway.endpoint)}</span></div>
+          <button class="icon-sq" data-copy="${esc(gateway.endpoint)}" title="复制本地端点">${ui('copy')}</button>
+        </div>
+
+        <div class="api-kv-row">
+          <div class="api-kv-left"><span class="muted-small" style="width:32px">密钥</span><span class="api-mono">${esc(keyDisplay)}</span></div>
+          <div class="row-gap">
+            <button class="icon-sq" data-toggle-gwkey="1" title="显示/隐藏密钥">${ui(S.showGwKey ? 'eyeOff' : 'eye')}</button>
+            <button class="icon-sq" data-copy="${esc(gateway.localApiKey || 'sk-mita-local')}" title="复制本地密钥">${ui('copy')}</button>
+          </div>
+        </div>
+
+        <div class="blue-summary-box">
+          <span>${esc(label)} (${peers.length})</span>
+          <span>${esc(avgSummary)} · 当前：${esc(activeAcc ? activeAcc.name.slice(0, 14) : '无')}</span>
+        </div>
+
+        <div class="api-kv-row">
+          <span class="muted-small">网关账号池</span>
+          <span style="font-size:12px;font-weight:700;color:#d97706">可用 ${poolCount}/${peers.length} · 自动切号 ${fmtNum(gateway.stats.totalAutoFailovers || 0)}</span>
+        </div>
+
+        <div class="cp-bottom-7" style="margin-top:auto">
+          <button class="icon-sq" data-openpath="${esc(S.boot.accountsRootDir)}" title="打开账号封装根目录">${ui('folder')}</button>
+          <button class="icon-sq" data-copy-gw-snippet="1" title="复制 PowerShell 接入命令">${ui('terminal')}</button>
+          <button class="icon-sq" data-subtab-jump="gateway" title="查看网关日志">${ui('database')}</button>
+          <button class="icon-sq" data-cycle-now="1" title="一键轮换同组下一个账号">${ui('refresh')}</button>
+          <button class="icon-sq ${gateway.running ? 'play-active' : 'play-standby'}" data-gw-toggle="1" title="${gateway.running ? '停止本地网关' : '启动本地网关'}">${ui(gateway.running ? 'power' : 'play')}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildAccountCard(a) {
+    const pDef = S.boot.platforms.find(p => p.id === a.modelGroup) || S.boot.platforms[0];
+    const hasPrimary = typeof a.primaryRemainingPct === 'number';
+    const hasSecondary = typeof a.secondaryRemainingPct === 'number';
+    const hasRealQuota = hasPrimary || hasSecondary;
+    const planCls = a.planTag === 'PRO' ? 'pro' : a.planTag === 'API' ? 'api' : '';
+    const checked = S.selectedIds.has(a.id) ? 'checked' : '';
+    const sourceBadge = a.quotaSource === 'live_api'
+      ? '官方实时'
+      : a.quotaSource === 'local_session'
+        ? '本机 Codex 会话实测'
+        : a.quotaSource === 'ratelimit_header'
+          ? '响应头实测'
+          : a.gatewayRequests > 0
+            ? `网关实测 ${a.gatewayRequests} 次 / ${fmtNum(a.gatewayTokensUsed)} tok`
+            : '尚未获取真实额度';
+
+    const quotaSectionHtml = hasRealQuota ? `
+      <div class="model-quota-line">
+        <div class="mq-brand">
+          ${brand(a.modelGroup, 24)}
+          <span>${esc(pDef.name)}</span>
+        </div>
+        <div class="mq-bars">
+          <div class="q-col">
+            <div class="q-head"><span>5h</span><span class="q-pct ${remCls(a.primaryRemainingPct)}">${hasPrimary ? a.primaryRemainingPct + '%' : '--'}</span></div>
+            <div class="q-track"><div class="q-fill ${remCls(a.primaryRemainingPct)}" style="width:${hasPrimary ? a.primaryRemainingPct : 0}%"></div></div>
+            <div class="q-cd" data-cd="${esc(a.primaryResetAt || '')}">${a.primaryResetAt ? fmtCountdown(a.primaryResetAt) : '无重置时间'}</div>
+          </div>
+          <div class="q-col">
+            <div class="q-head"><span>Weekly</span><span class="q-pct ${remCls(a.secondaryRemainingPct)}">${hasSecondary ? a.secondaryRemainingPct + '%' : '--'}</span></div>
+            <div class="q-track"><div class="q-fill ${remCls(a.secondaryRemainingPct)}" style="width:${hasSecondary ? a.secondaryRemainingPct : 0}%"></div></div>
+            <div class="q-cd" data-cd="${esc(a.secondaryResetAt || '')}">${a.secondaryResetAt ? fmtCountdown(a.secondaryResetAt) : '无重置时间'}</div>
+          </div>
+        </div>
+      </div>
+    ` : `
+      <div class="q-unknown-row">
+        <span style="display:inline-flex;align-items:center;gap:7px">
+          ${brand(a.modelGroup, 18)}
+          <span>${a.quotaError ? esc(a.quotaError) : a.accountType === 'ide_profile' ? 'IDE 官方隔离档案（无订阅额度接口）' : a.gatewayRequests > 0 ? `本地网关实测：${a.gatewayRequests} 次转发 / ${fmtNum(a.gatewayTokensUsed)} Tokens` : '尚未查询真实额度 — 点击下方 ↻ 刷新获取'}</span>
+        </span>
+      </div>
+    `;
+
+    return `
+      <div class="cp-card ${a.isActive ? 'is-active' : ''}">
+        <div class="cp-card-head">
+          <div class="cp-head-left">
+            <input type="checkbox" data-sel="${esc(a.id)}" ${checked} style="width:auto" />
+            <span class="cp-title" title="${esc(a.name)}">${esc(maskText(a.name))}</span>
+          </div>
+          <div class="cp-head-right">
+            ${a.isActive ? '<span class="badge-current">当前</span>' : ''}
+            <span class="badge-plan ${planCls}">${esc(a.planTag)}</span>
+          </div>
+        </div>
+
+        <div class="cp-sub-meta-row">
+          <span class="meta-time">${ui('clock', 'svg-ico-sm')} 切换时间：${fmtShortTime(a.lastSwitchedAt)}</span>
+          <div class="row-gap">
+            <button class="micro-pill" data-editacc="${esc(a.id)}">${ui('fileText', 'svg-ico-sm')} 加备注</button>
+            ${a.accountType !== 'ide_profile'
+              ? `<button class="micro-pill ${a.inGatewayPool !== false ? 'in-pool' : ''}" data-toggle-pool="${esc(a.id)}">${ui('shield', 'svg-ico-sm')} ${a.inGatewayPool !== false ? 'API池' : '未入池'}</button>`
+              : `<button class="micro-pill" data-openpath="${esc(a.profileDir)}">${ui('folder', 'svg-ico-sm')} 独立目录</button>`}
+          </div>
+        </div>
+
+        ${a.userId ? `<div class="muted-small" style="font-size:11px">方式：${esc(a.authMode)} | ID：${esc(maskText(a.userId))}</div>` : ''}
+
+        <div class="cp-quota-divider">
+          ${quotaSectionHtml}
+        </div>
+
+        <div class="cp-enc-line">
+          <span class="cp-enc-left" title="${esc(a.credentialSource)}">${ui('lock', 'svg-ico-sm')} ${a.subscriptionUntil ? `${fmtSubDays(a.subscriptionUntil)} · ${a.subscriptionUntil.slice(0, 10)}` : esc(sourceBadge)}</span>
+          <span class="muted-small">${a.lastPingMs != null ? `${a.lastPingMs}ms` : esc(a.modelName)}</span>
+        </div>
+
+        <div class="cp-bottom-7">
+          <button class="icon-sq" data-infoacc="${esc(a.id)}" title="账号封装详情与目录路径">${ui('info')}</button>
+          <button class="icon-sq" data-editacc="${esc(a.id)}" title="编辑账号、标签与套餐">${ui('tag')}</button>
+          <button class="icon-sq" data-copy-acc-cli="${esc(a.id)}" title="复制该账号一键切号 CLI 命令">${ui('fileText')}</button>
+          <button class="icon-sq ${a.isActive ? 'play-active' : 'play-standby'}" data-switch="${esc(a.id)}" title="${a.isActive ? (a.accountType === 'ide_profile' ? '启动此账号 IDE' : '重新同步当前账号') : '一键切换为当前生效账号'}">${ui('play')}</button>
+          <button class="icon-sq" data-ping="${esc(a.id)}" title="立即刷新真实额度与连通性">${ui('refresh')}</button>
+          <button class="icon-sq" data-export-one="${esc(a.id)}" title="口令加密导出该单账号包 (.mita-vault)">${ui('upload')}</button>
+          <button class="icon-sq danger-sq" data-delacc="${esc(a.id)}" title="安全擦除并删除该账号">${ui('trash')}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAccountsGrid() {
+    const { accounts, platforms, gateway, cliStatus } = S.boot;
+    const filtered = getFilteredAccounts();
+    const totalTok = (gateway.stats.totalGatewayPromptTokens || 0) + (gateway.stats.totalGatewayCompletionTokens || 0);
+    const pDef = platforms.find(p => p.id === S.platform);
+    $('stripGroupTag').textContent = S.platform === 'all' ? '全部平台' : (pDef?.name || S.platform);
+    $('stripTotalTokens').textContent = fmtNum(totalTok);
+    $('stripTotalReqs').textContent = fmtNum(gateway.stats.totalGatewayRequests || 0);
+    $('stripTotalFailovers').textContent = fmtNum(gateway.stats.totalAutoFailovers || 0);
+    $('stripCliInfo').textContent = `本机检测（仅提示，未自动导入）：Codex ${cliStatus.codex.hasAuth ? '发现 auth.json' : '无'} · Claude ${cliStatus.claude.hasSettings ? '发现 settings.json' : '无'}`;
+
+    const pills = [{ id: 'all', name: '全部', cnt: accounts.length }].concat(
+      platforms.map(p => ({ id: p.id, name: p.name, cnt: accounts.filter(a => a.modelGroup === p.id).length })).filter(x => x.cnt > 0)
+    );
+    $('subfilterGroupPills').innerHTML = pills.map(p => `
+      <button class="tag-pill ${S.platform === p.id ? 'active' : ''}" data-open-platform="${esc(p.id)}">${esc(p.name)} ${p.cnt}</button>
+    `).join('');
+
+    const isCard = S.viewMode === 'card';
+    $('btnViewCard').classList.toggle('active', isCard);
+    $('btnViewList').classList.toggle('active', !isCard);
+
+    // Exact Cockpit Empty State (Screenshot #4!) when selected platform has 0 imported accounts
+    if (filtered.length === 0) {
+      $('cardsGrid').classList.remove('hidden');
+      $('listViewWrap').classList.add('hidden');
+      const platName = pDef ? pDef.name : '任何平台';
+      const guideText = pDef?.guide || '账号严格采用手动安全导入，绝不预置假账号或编造额度。所有凭据使用 AES-256-GCM 独立封装在 data/accounts/<id>/vault.enc 中。';
+      const showCodexHint = (S.platform === 'codex' || S.platform === 'all') && cliStatus.codex.hasAuth;
+      const showClaudeHint = (S.platform === 'claude' || S.platform === 'all') && cliStatus.claude.hasSettings;
+
+      $('cardsGrid').style.gridTemplateColumns = '1fr';
+      $('cardsGrid').innerHTML = `
+        <div class="plat-guide-box">
+          <div class="plat-guide-head">${ui('info', 'svg-ico-sm')} ${esc(platName)} 账号管理与安全说明</div>
+          <ul class="plat-guide-list">
+            <li>${esc(guideText)}</li>
+            <li>账号存在判断逻辑：<strong>仅以你手动导入并保存在 <code>data/accounts/</code> 的真实加密档案为准</strong>，绝不自动伪造不存在的账号或虚拟百分比。</li>
+            <li>真实额度来源：Codex OAuth 账号通过你的授权 Token 实时查询（离线时兜底只读官方 <code>~/.codex/sessions</code> 实测记录）；API Key 账号通过本地网关转发记录真实 Token 消耗。</li>
+          </ul>
+        </div>
+        <div class="empty-state-card">
+          <img class="empty-chibi-img" src="/mita/chibi.png" alt="袖珍米塔" draggable="false" />
+          <div class="empty-title">暂无账号</div>
+          <div class="empty-sub">暂无 ${esc(platName)} 账号，请点击下方按钮手动安全导入。</div>
+          <div class="row-gap">
+            <button class="empty-cta" data-quick-import="${esc(S.platform === 'all' ? 'codex' : S.platform)}">${ui('plus', 'svg-ico-sm')} 添加账号</button>
+            <button class="pill-btn" id="btnEmptyGuide">${ui('info', 'svg-ico-sm')} 新手引导</button>
+          </div>
+          ${showCodexHint ? `<div class="empty-detect-hint">检测到本机 <code>${esc(cliStatus.codex.dir)}\\auth.json</code>（${esc(cliStatus.codex.hint)}）<button class="btn-blue btn-sm" data-quick-cli="codex">立即安全纳管</button></div>` : ''}
+          ${showClaudeHint ? `<div class="empty-detect-hint">检测到本机 <code>${esc(cliStatus.claude.dir)}\\settings.json</code><button class="btn-blue btn-sm" data-quick-cli="claude">立即安全纳管</button></div>` : ''}
+        </div>
+      `;
+      $('footerCountText').textContent = '显示 0 - 0 条，共 0 条';
+      return;
+    }
+
+    $('cardsGrid').style.gridTemplateColumns = '';
+    $('cardsGrid').classList.toggle('hidden', !isCard);
+    $('listViewWrap').classList.toggle('hidden', isCard);
+
+    if (isCard) {
+      const showApi = !pDef || pDef.category !== 'ide';
+      $('cardsGrid').innerHTML = (showApi ? buildApiServiceCard() : '') + filtered.map(buildAccountCard).join('');
+    } else {
+      $('accountsTableBody').innerHTML = filtered.map(a => `
+        <tr>
+          <td>${a.isActive ? '<span class="badge-current">当前</span>' : '<span class="mini-tag">备用</span>'}</td>
+          <td><strong>${esc(maskText(a.name))}</strong></td>
+          <td><span class="row-gap">${brand(a.modelGroup, 16)} <code>${esc(a.modelName)}</code></span></td>
+          <td><span class="badge-plan">${esc(a.planTag)}</span></td>
+          <td><strong class="q-pct ${remCls(a.primaryRemainingPct)}">${a.primaryRemainingPct != null ? a.primaryRemainingPct + '%' : '--'}</strong></td>
+          <td><strong class="q-pct ${remCls(a.secondaryRemainingPct)}">${a.secondaryRemainingPct != null ? a.secondaryRemainingPct + '%' : '--'}</strong></td>
+          <td class="muted-small">${esc(a.credentialSource)}</td>
+          <td>
+            <div class="row-gap">
+              <button class="icon-sq ${a.isActive ? 'play-active' : 'play-standby'}" data-switch="${esc(a.id)}" title="一键切换">${ui('play', 'svg-ico-sm')}</button>
+              <button class="icon-sq" data-ping="${esc(a.id)}" title="刷新真实额度">${ui('refresh', 'svg-ico-sm')}</button>
+              <button class="icon-sq" data-export-one="${esc(a.id)}" title="加密导出">${ui('upload', 'svg-ico-sm')}</button>
+              <button class="icon-sq danger-sq" data-delacc="${esc(a.id)}" title="删除">${ui('trash', 'svg-ico-sm')}</button>
+            </div>
+          </td>
+        </tr>
+      `).join('');
+    }
+    $('footerCountText').textContent = `显示 1 - ${filtered.length} 条，共 ${filtered.length} 条`;
+  }
+
+  // =========================================================================
+  // 5-TAB SECURE ADD / IMPORT ACCOUNT MODAL (Exact Screenshot 6!)
+  // =========================================================================
+  const OFFICIAL_PORTALS = {
+    deepseek: { url: 'https://platform.deepseek.com/api_keys', label: 'DeepSeek 官方开放平台' },
+    gemini: { url: 'https://aistudio.google.com/apikey', label: 'Google AI Studio 官方控制台' },
+    hub: { url: 'https://openrouter.ai/keys', label: 'OpenRouter / 中转站控制台' }
+  };
+
+  function openSecureImportModal(defaultPlat = S.platform === 'all' ? 'codex' : S.platform) {
+    const { platforms, cliStatus } = S.boot;
+    const pDef = platforms.find(p => p.id === defaultPlat) || platforms[0];
+    // ALWAYS default to 官方登录 (most frequently used tab!)
+    let activeImpTab = 'official';
+
+    const platOptions = platforms.map(p => `<option value="${esc(p.id)}" ${p.id === pDef.id ? 'selected' : ''}>${esc(p.fullName)}</option>`).join('');
+
+    openModal(`添加 ${pDef.name} 账号`, `
+      <div class="form-row-2" style="align-items:end">
+        <label>目标平台<select id="impPlatSel">${platOptions}</select></label>
+        <label>账号备注名（可选）<input type="text" id="impAccName" placeholder="例如：主力工作号 / 备用号 B" /></label>
+      </div>
+
+      <div class="import-tabs" id="impTabBar">
+        <button class="imp-tab active" data-imptab="official">${ui('monitor', 'svg-ico-sm')} 官方登录</button>
+        <button class="imp-tab" data-imptab="local">${ui('globe', 'svg-ico-sm')} 本机纳管</button>
+        <button class="imp-tab" data-imptab="json">${ui('fileText', 'svg-ico-sm')} Token / JSON</button>
+        <button class="imp-tab" data-imptab="apikey">${ui('key', 'svg-ico-sm')} 调用 API Key</button>
+        <button class="imp-tab" data-imptab="vault">${ui('database', 'svg-ico-sm')} 加密导入</button>
+      </div>
+
+      <div id="impTabBody"></div>
+    `, [], true);
+
+    function renderImpTab(tab) {
+      activeImpTab = tab;
+      const curPlatId = $('impPlatSel').value;
+      const curP = platforms.find(p => p.id === curPlatId) || platforms[0];
+      $('modalTitle').textContent = `添加 ${curP.name} 账号`;
+      document.querySelectorAll('.imp-tab').forEach(b => b.classList.toggle('active', b.dataset.imptab === tab));
+
+      if (tab === 'official') {
+        const dbInfo = S.boot?.defaultBrowser || {};
+        const privLabel = dbInfo.supportsPrivateMode
+          ? `默认使用系统默认浏览器隐私模式打开（${dbInfo.name} · ${dbInfo.privateArgs.join(' ')}，多账号防串号）`
+          : '默认使用系统默认浏览器隐私/无痕模式打开（多账号防串号）';
+
+        if (!curP.supportsOfficialLogin) {
+          const portal = OFFICIAL_PORTALS[curP.id] || { url: curP.defaultBaseUrl || 'https://openrouter.ai/keys', label: `${curP.name} 官方控制台` };
+          $('impTabBody').innerHTML = `
+            <div class="muted-small">由官方网页控制台在默认浏览器隐私窗口完成登录并签发凭据，不与主浏览器已有账号串号，米塔驾驶舱永不触碰账号密码。</div>
+            <div class="step-list">
+              <div class="step-row done"><span class="step-num">1</span><span>目标平台：${esc(curP.fullName)}（默认模型 <code>${esc(curP.defaultModel)}</code>）</span></div>
+              <div class="step-row active"><span class="step-num">2</span><span>点击下方按钮在默认浏览器<strong>隐私窗口</strong>打开 <strong>${esc(portal.label)}</strong> 完成官方登录</span></div>
+              <div class="step-row"><span class="step-num">3</span><span>在官方页面创建或复制你的官方 API Key 并粘贴到下方</span></div>
+              <div class="step-row"><span class="step-num">4</span><span>米塔驾驶舱自动校验并 AES-256-GCM 加密封装至 <code>data/accounts/&lt;id&gt;/vault.enc</code></span></div>
+            </div>
+            <label class="chk-plain"><input type="checkbox" id="impUsePrivateBrowser" checked /> ${esc(privLabel)}</label>
+            <button class="grad-cta-btn" id="btnOpenWebPortal">${ui('globe')} 隐私窗口打开 ${esc(portal.label)} 并登录</button>
+            <div class="form-row-2" style="align-items:end;margin-top:4px">
+              <label>粘贴官方签发的 API Key<input type="password" id="impWebKey" placeholder="sk-..." /></label>
+              <button class="btn-blue" id="btnSaveWebOfficial" style="height:36px">${ui('lock', 'svg-ico-sm')} 加密保存入库</button>
+            </div>
+            <div class="muted-small">说明：该平台为官方 API 控制台模式；如需自定义 Base URL 或套餐徽标，可切换到上方“调用 API Key”标签。</div>
+          `;
+          $('btnOpenWebPortal').onclick = async () => {
+            try {
+              const usePriv = $('impUsePrivateBrowser').checked;
+              const r = await api('/api/open-url', { method: 'POST', body: { url: portal.url, privateMode: usePriv } });
+              const modeTxt = r.launch?.privateMode ? `${r.launch.browserName} 隐私模式` : '默认浏览器';
+              toast(`已在 ${modeTxt} 打开 ${portal.label}`, 'ok');
+            } catch (err) { toast(err.message, 'err'); }
+          };
+          $('btnSaveWebOfficial').onclick = async () => {
+            const key = ($('impWebKey').value || '').trim();
+            if (!key) return toast('请先粘贴官方控制台签发的 API Key', 'err');
+            try {
+              const r = await api('/api/accounts', {
+                method: 'POST',
+                body: {
+                  modelGroup: curPlatId,
+                  name: $('impAccName').value || `${curP.name} 官方账号`,
+                  modelName: curP.defaultModel,
+                  planTag: curP.defaultPlan,
+                  baseUrl: curP.defaultBaseUrl,
+                  apiKey: key,
+                  authMode: '官方控制台 Key',
+                  notes: `通过 ${portal.label} 官方流程导入`
+                }
+              });
+              closeModal(); await refreshBootstrap(true);
+              toast(`已通过官方流程加密保存：${r.item.name}`, 'ok');
+            } catch (err) { toast(err.message, 'err'); }
+          };
+          return;
+        }
+        $('impTabBody').innerHTML = `
+          <div class="muted-small">由官方客户端在临时隔离目录启动授权，默认通过<strong>默认浏览器的隐私/无痕模式</strong>打开登录页，防止与主浏览器已登录账号串号；导入完成后立即加密落盘并安全擦除临时目录。</div>
+          <div class="step-list" id="officialSteps">
+            <div class="step-row"><span class="step-num">1</span><span>准备临时隔离配置目录（data/tmp-login/）</span></div>
+            <div class="step-row"><span class="step-num">2</span><span>启动官方 ${esc(curP.name)} 隔离授权并用默认浏览器隐私模式打开登录页</span></div>
+            <div class="step-row"><span class="step-num">3</span><span>等待你在隐私浏览器窗口中完成登录授权</span></div>
+            <div class="step-row"><span class="step-num">4</span><span>关闭临时客户端会话</span></div>
+            <div class="step-row"><span class="step-num">5</span><span>校验并 AES-256-GCM 加密写入独立账号目录</span></div>
+            <div class="step-row"><span class="step-num">6</span><span>安全覆写擦除并清理临时配置目录</span></div>
+          </div>
+          <label class="chk-plain"><input type="checkbox" id="impUsePrivateBrowser" checked /> ${esc(privLabel)}</label>
+          <button class="grad-cta-btn" id="btnStartOfficialLogin">${ui('monitor')} 使用默认浏览器隐私模式登录</button>
+          <div class="row-gap hidden" id="officialAuthUrlRow" style="justify-content:space-between">
+            <button class="pill-btn accent-pill" id="btnReopenPrivateAuth">${ui('globe', 'svg-ico-sm')} 重新在隐私窗口打开授权页</button>
+            <button class="pill-btn" id="btnCopyAuthUrl">${ui('copy', 'svg-ico-sm')} 复制官方授权链接</button>
+          </div>
+          <div class="muted-small" id="officialLoginHint">成功导入后会安全覆写并清理临时配置与运行目录；导入失败时保留供排查重试。默认实例和多开实例完全不受影响。</div>
+        `;
+        $('btnStartOfficialLogin').onclick = async () => {
+          $('btnStartOfficialLogin').disabled = true;
+          const usePriv = $('impUsePrivateBrowser').checked;
+          try {
+            const r = await api('/api/import/official-login', {
+              method: 'POST',
+              body: { platformId: curPlatId, name: $('impAccName').value, privateBrowser: usePriv }
+            });
+            S.activeLoginSessionId = r.session.id;
+            const updateStepsUi = sess => {
+              $('officialSteps').innerHTML = sess.steps.map(s => `
+                <div class="step-row ${s.status}">
+                  <span class="step-num">${s.status === 'done' ? '✓' : s.id}</span>
+                  <span>${esc(s.title)}</span>
+                </div>
+              `).join('');
+              $('officialLoginHint').textContent = sess.message || '';
+              if (sess.authUrl) {
+                const row = $('officialAuthUrlRow');
+                if (row) {
+                  row.classList.remove('hidden');
+                  $('btnReopenPrivateAuth').onclick = () =>
+                    api('/api/open-url', { method: 'POST', body: { url: sess.authUrl, privateMode: $('impUsePrivateBrowser')?.checked !== false } })
+                      .then(() => toast('已重新在隐私窗口打开授权页', 'ok'))
+                      .catch(e => toast(e.message, 'err'));
+                  $('btnCopyAuthUrl').onclick = () =>
+                    navigator.clipboard.writeText(sess.authUrl).then(() => toast('已复制官方授权链接，可粘贴到任意隐私窗口', 'ok'));
+                }
+              }
+            };
+            updateStepsUi(r.session);
+            if (r.session.status === 'done') {
+              S.activeLoginSessionId = null;
+              await refreshBootstrap(true);
+              toast('官方隔离导入完成！', 'ok');
+              return;
+            }
+            if (r.session.status === 'error') {
+              S.activeLoginSessionId = null;
+              $('btnStartOfficialLogin').disabled = false;
+              return toast(r.session.error, 'err');
+            }
+            S.loginPollTimer = setInterval(async () => {
+              try {
+                const pr = await api(`/api/import/official-login/${encodeURIComponent(r.session.id)}`);
+                updateStepsUi(pr.session);
+                if (pr.session.status === 'done') {
+                  clearInterval(S.loginPollTimer); S.loginPollTimer = null; S.activeLoginSessionId = null;
+                  await refreshBootstrap(true);
+                  toast('官方隔离登录已加密封装完成！', 'ok');
+                } else if (pr.session.status === 'error' || pr.session.status === 'cancelled') {
+                  clearInterval(S.loginPollTimer); S.loginPollTimer = null; S.activeLoginSessionId = null;
+                  $('btnStartOfficialLogin').disabled = false;
+                  if (pr.session.error) toast(pr.session.error, 'err');
+                }
+              } catch {}
+            }, 700);
+          } catch (err) {
+            S.activeLoginSessionId = null;
+            $('btnStartOfficialLogin').disabled = false;
+            toast(err.message, 'err');
+          }
+        };
+      } else if (tab === 'local') {
+        $('impTabBody').innerHTML = `
+          <div class="muted-small">安全读取本机已有的官方 CLI 配置文件，校验去重后 AES-256-GCM 加密封装至独立账号目录，绝不向页面或日志回显明文凭据。</div>
+          <div class="cp-enc-line" style="flex-direction:column;align-items:flex-start;gap:6px">
+            <div><strong>Codex CLI：</strong>${cliStatus.codex.hasAuth ? `已发现 <code>${esc(cliStatus.codex.dir)}</code> (${esc(cliStatus.codex.hint)})` : `未检测到 auth.json (${esc(cliStatus.codex.dir)})`}</div>
+            <div><strong>Claude CLI：</strong>${cliStatus.claude.hasSettings ? `已发现 <code>${esc(cliStatus.claude.dir)}</code> (${esc(cliStatus.claude.hint)})` : `未检测到 settings.json`}</div>
+          </div>
+          <div class="row-gap">
+            <button class="btn-blue" id="btnDoCliCodex">加密纳管本机 Codex</button>
+            <button class="pill-btn accent-pill" id="btnDoCliClaude">加密纳管本机 Claude</button>
+          </div>
+        `;
+        $('btnDoCliCodex').onclick = async () => {
+          try {
+            const r = await api('/api/import/cli', { method: 'POST', body: { kind: 'codex', name: $('impAccName').value } });
+            closeModal(); await refreshBootstrap(true);
+            toast(r.item.wasUpdated ? `已刷新同步现有 Codex 账号：${r.item.name}` : `已加密纳管：${r.item.name}`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
+        $('btnDoCliClaude').onclick = async () => {
+          try {
+            const r = await api('/api/import/cli', { method: 'POST', body: { kind: 'claude', name: $('impAccName').value } });
+            closeModal(); await refreshBootstrap(true);
+            toast(r.item.wasUpdated ? `已刷新同步现有 Claude 账号：${r.item.name}` : `已加密纳管：${r.item.name}`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      } else if (tab === 'json') {
+        $('impTabBody').innerHTML = `
+          <div class="muted-small">严格 Schema 校验 + 防原型污染解析 + SHA-256 指纹去重；粘贴官方 <code>auth.json</code> 或标准凭据 JSON，立即加密存入独立账号文件夹。</div>
+          <label>凭据 JSON 内容<textarea id="impJsonText" rows="6" placeholder='{"OPENAI_API_KEY":"sk-..."} 或 {"apiKey":"sk-...","baseUrl":"https://...","model":"..."}'></textarea></label>
+          <div class="form-row-2">
+            <label>套餐徽标<input type="text" id="impJsonPlan" value="${esc(curP.defaultPlan)}" maxlength="10" /></label>
+            <label class="chk-plain" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="impJsonAllowDup" /> 允许重复指纹导入</label>
+          </div>
+          <button class="grad-cta-btn" id="btnDoJsonImport">${ui('lock')} 校验并加密导入</button>
+        `;
+        $('btnDoJsonImport').onclick = async () => {
+          try {
+            const r = await api('/api/import/json', {
+              method: 'POST',
+              body: {
+                modelGroup: curPlatId,
+                name: $('impAccName').value,
+                jsonText: $('impJsonText').value,
+                planTag: $('impJsonPlan').value,
+                allowDuplicate: $('impJsonAllowDup').checked
+              }
+            });
+            closeModal(); await refreshBootstrap(true); toast(`已通过安全校验并导入：${r.item.name}`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      } else if (tab === 'apikey') {
+        $('impTabBody').innerHTML = `
+          <div class="form-row-2">
+            <label>默认模型名<input type="text" id="impAkModel" value="${esc(curP.defaultModel)}" /></label>
+            <label>套餐徽标<input type="text" id="impAkPlan" value="${esc(curP.defaultPlan)}" maxlength="10" /></label>
+          </div>
+          <label>API Base URL<input type="text" id="impAkUrl" value="${esc(curP.defaultBaseUrl)}" /></label>
+          <label>API Key（AES-256-GCM 加密写入 vault.enc，页面不回显明文）<input type="password" id="impAkKey" placeholder="sk-..." /></label>
+          <div class="form-row-2">
+            <label>周期预算上限<input type="number" id="impAkLimit" value="1000000" min="1" /></label>
+            <label>重置周期<select id="impAkWin"><option value="daily">Daily</option><option value="weekly" selected>Weekly</option><option value="monthly">Monthly</option></select></label>
+          </div>
+          <button class="grad-cta-btn" id="btnDoAkImport">${ui('key')} 加密保存此 API Key 账号</button>
+        `;
+        $('btnDoAkImport').onclick = async () => {
+          try {
+            const r = await api('/api/accounts', {
+              method: 'POST',
+              body: {
+                modelGroup: curPlatId,
+                name: $('impAccName').value || `${curP.name} 新账号`,
+                modelName: $('impAkModel').value,
+                planTag: $('impAkPlan').value,
+                baseUrl: $('impAkUrl').value,
+                apiKey: $('impAkKey').value,
+                quotaLimit: Number($('impAkLimit').value) || 1000000,
+                windowType: $('impAkWin').value
+              }
+            });
+            closeModal(); await refreshBootstrap(true); toast(`已加密封装账号：${r.item.name}`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      } else if (tab === 'vault') {
+        $('impTabBody').innerHTML = `
+          <div class="muted-small">导入由米塔驾驶舱导出的 <code>.mita-vault</code> 口令加密包（PBKDF2-SHA256 20万次迭代 + AES-256-GCM 完整性防篡改校验）。</div>
+          <label>选择或粘贴加密包 JSON<textarea id="impVaultText" rows="5" placeholder='{"format":"mita-cockpit-encrypted-bundle",...}'></textarea></label>
+          <label>解密口令<input type="password" id="impVaultPass" placeholder="输入导出时设置的口令" /></label>
+          <button class="grad-cta-btn" id="btnDoVaultImport">${ui('database')} 解密校验并批量导入</button>
+        `;
+        $('btnDoVaultImport').onclick = async () => {
+          try {
+            const r = await api('/api/import/vault-bundle', {
+              method: 'POST',
+              body: { bundleText: $('impVaultText').value, passphrase: $('impVaultPass').value }
+            });
+            closeModal(); await refreshBootstrap(true);
+            toast(`解密导入完成：成功 ${r.result.importedCount} 个，跳过重复 ${r.result.skippedCount} 个`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        };
+      }
+    }
+
+    $('impPlatSel').onchange = () => renderImpTab(activeImpTab);
+    $('impTabBar').onclick = e => {
+      const b = e.target.closest('[data-imptab]');
+      if (b) renderImpTab(b.dataset.imptab);
+    };
+    renderImpTab(activeImpTab);
+  }
+
+  function openEncryptedExportModal(accountIds = []) {
+    const label = accountIds.length === 1 ? '单账号加密导出' : '批量账号加密导出';
+    openModal(`${label} (.mita-vault)`, `
+      <div class="muted-small">使用 PBKDF2-HMAC-SHA256（200,000 次迭代）+ AES-256-GCM 认证加密封装所选账号元数据与凭据，迁移备份安全无明文。</div>
+      <label>设置加密口令（至少 6 位）<input type="password" id="expPass1" placeholder="输入强口令..." /></label>
+      <label>确认加密口令<input type="password" id="expPass2" placeholder="再次输入..." /></label>
+    `, [
+      { label: '取消', onClick: closeModal },
+      {
+        label: '生成并下载 .mita-vault',
+        className: 'btn-blue btn-sm',
+        onClick: async () => {
+          const p1 = $('expPass1').value;
+          if (!p1 || p1.length < 6) return toast('加密口令至少 6 位', 'err');
+          if (p1 !== $('expPass2').value) return toast('两次输入的口令不一致', 'err');
+          try {
+            const r = await api('/api/export/vault-bundle', { method: 'POST', body: { accountIds, passphrase: p1 } });
+            const blob = new Blob([JSON.stringify(r.bundle, null, 2)], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = accountIds.length === 1 ? `${accountIds[0]}.mita-vault.json` : `mita-accounts-backup.mita-vault.json`;
+            a.click();
+            URL.revokeObjectURL(a.href);
+            closeModal();
+            toast('AES-256-GCM 加密账号包已导出下载', 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        }
+      }
+    ]);
+  }
+
+  function openEditAccountModal(acc) {
+    openModal(`编辑账号：${acc.name}`, `
+      <div class="form-row-2">
+        <label>账号名称<input type="text" id="edName" value="${esc(acc.name)}" /></label>
+        <label>套餐徽标<input type="text" id="edPlan" value="${esc(acc.planTag)}" maxlength="10" /></label>
+      </div>
+      <div class="form-row-2">
+        <label>默认模型<input type="text" id="edModel" value="${esc(acc.modelName)}" /></label>
+        <label>优先级（越小越优先）<input type="number" id="edPrio" value="${acc.priority || 1}" min="1" max="99" /></label>
+      </div>
+      <label>Base URL<input type="text" id="edUrl" value="${esc(acc.baseUrl || '')}" /></label>
+      <label>更新 API Key（留空保持原加密凭据不变）<input type="password" id="edKey" placeholder="留空不修改" /></label>
+      <label>备注<input type="text" id="edNotes" value="${esc(acc.notes || '')}" /></label>
+      <label class="chk-plain"><input type="checkbox" id="edSyncCli" ${acc.syncCliOnSwitch ? 'checked' : ''} /> 切号时同步写入本机 CLI 官方配置</label>
+    `, [
+      { label: '取消', onClick: closeModal },
+      {
+        label: '保存修改',
+        className: 'btn-blue btn-sm',
+        onClick: async () => {
+          try {
+            await api(`/api/accounts/${encodeURIComponent(acc.id)}`, {
+              method: 'PUT',
+              body: {
+                name: $('edName').value,
+                planTag: $('edPlan').value,
+                modelName: $('edModel').value,
+                priority: Number($('edPrio').value) || 1,
+                baseUrl: $('edUrl').value,
+                apiKey: $('edKey').value,
+                notes: $('edNotes').value,
+                syncCliOnSwitch: $('edSyncCli').checked
+              }
+            });
+            closeModal(); await refreshBootstrap(true); toast('账号设置已更新', 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        }
+      }
+    ]);
+  }
+
+  function openAccountInfoModal(acc) {
+    const vs = S.boot?.vaultSecurity || { algorithm: 'AES-256-GCM', keyProtection: 'Pure-Node 本机用户绑定加密' };
+    openModal(`账号安全封装档案`, `
+      <div class="form-stack">
+        <div><strong>账号名称：</strong>${esc(acc.name)} <span class="badge-plan">${esc(acc.planTag)}</span></div>
+        <div><strong>独立封装目录：</strong><code>${esc(acc.accountDir)}</code></div>
+        <div><strong>加密状态：</strong>${acc.encryptedAtRest ? `✅ ${esc(vs.algorithm)} 密文存储（vault.enc · ${esc(vs.keyProtection)}）` : '尚未写入凭据文件'}</div>
+        <div><strong>规范身份标识：</strong><code>${esc(acc.canonicalIdentity || '无')}</code></div>
+        <div><strong>凭据去重指纹：</strong><code>${esc(acc.credentialFingerprint || '无')}</code></div>
+        <div><strong>切换次数：</strong>${acc.switchCount || 0} 次 · 最近切换：${fmtShortTime(acc.lastSwitchedAt)}</div>
+        ${acc.notes ? `<div><strong>备注：</strong>${esc(acc.notes)}</div>` : ''}
+      </div>
+    `, [
+      { label: '打开该账号封装目录', onClick: () => api('/api/open-path', { method: 'POST', body: { path: acc.accountDir } }) },
+      { label: '关闭', className: 'btn-blue btn-sm', onClick: closeModal }
+    ]);
+  }
+
+  function openLayoutModal() {
+    const { platforms, settings } = S.boot;
+    const vis = new Set(settings.visiblePlatforms || []);
+    openModal('平台布局设置（自定义仪表盘显示的厂商）', `
+      <div class="muted-small">勾选需要在仪表盘统计磁贴中显示的平台：</div>
+      <div class="layout-grid" id="layoutChecks">
+        ${platforms.map(p => `
+          <label class="layout-opt">
+            <input type="checkbox" value="${esc(p.id)}" ${vis.has(p.id) ? 'checked' : ''} style="width:auto" />
+            ${brand(p.id, 18)}
+            <span>${esc(p.name)}</span>
+          </label>
+        `).join('')}
+      </div>
+    `, [
+      { label: '取消', onClick: closeModal },
+      {
+        label: '保存布局',
+        className: 'btn-blue btn-sm',
+        onClick: async () => {
+          const checked = [...document.querySelectorAll('#layoutChecks input:checked')].map(el => el.value);
+          await api('/api/settings/layout', { method: 'PUT', body: { visiblePlatforms: checked } });
+          closeModal(); await refreshBootstrap(true); toast('仪表盘平台布局已保存', 'ok');
+        }
+      }
+    ]);
+  }
+
+  function openHistoryModal() {
+    const hist = S.boot.switchHistory || [];
+    const html = hist.length === 0
+      ? '<div class="muted-small">尚无切号记录。</div>'
+      : `<div class="history-stack">${hist.slice(0, 20).map(h => `
+          <div class="hist-row">
+            <div><span class="mini-tag">${esc(h.modelGroup)}</span> <strong>${esc(h.fromName)}</strong> → <strong style="color:var(--green)">${esc(h.toName)}</strong> ${h.cliSynced ? '<span class="mini-tag">CLI已同步</span>' : ''}</div>
+            <span class="muted-small">${fmtShortTime(h.ts)}</span>
+          </div>
+        `).join('')}</div>`;
+    openModal('最近切号审计日志', html, [{ label: '关闭', className: 'btn-blue btn-sm', onClick: closeModal }], true);
+  }
+
+  async function openUpdateModal(triggerFreshCheck = false) {
+    let st = S.boot.updateStatus;
+    if (triggerFreshCheck) {
+      openModal('软件更新中心', `<div class="muted-small" style="padding:18px;text-align:center">正在连接更新源检查最新版本（3.5s 超时保护）...</div>`, [{ label: '关闭', onClick: closeModal }], true);
+      try {
+        const r = await api('/api/update/check', { method: 'POST' });
+        st = r.status;
+        S.boot.updateStatus = st;
+        renderUpdateIndicators();
+      } catch (err) {
+        toast('检查更新失败：' + err.message, 'err');
+      }
+    }
+    if (!st) return;
+    const m = st.manifest || {};
+    const notes = Array.isArray(m.releaseNotes) && m.releaseNotes.length
+      ? `<ul class="upd-notes-list">${m.releaseNotes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>`
+      : '<div class="muted-small">暂无更新说明。</div>';
+    const srcLabel = st.source === 'remote' ? '远端双源清单' : st.source === 'cache' ? '本地缓存' : '内置版本清单';
+
+    openModal('米塔驾驶舱 · 软件更新中心', `
+      <div class="upd-hero">
+        <div>
+          <div class="muted-small">当前版本 / 最新版本</div>
+          <div class="upd-ver-big">v${esc(st.currentVersion)} ${st.hasUpdate ? `→ <span style="color:var(--blue)">v${esc(st.latestVersion)}</span>` : '<span class="badge-current" style="vertical-align:middle">已是最新</span>'}</div>
+        </div>
+        <div style="text-align:right">
+          <span class="mini-tag">${esc(srcLabel)}</span>
+          <div class="muted-small" style="margin-top:4px">发布日期：${esc(m.publishedAt || '-')}</div>
+        </div>
+      </div>
+
+      ${st.remoteNote ? `<div class="muted-small">${esc(st.remoteNote)}</div>` : ''}
+
+      <div class="cp-enc-line">
+        <span class="cp-enc-left">${ui('shield', 'svg-ico-sm')} 零攻击性升级保障：只读 HTTPS 版本核对 · 通过标准安装包覆盖升级将自动保留 data/ 加密账号库</span>
+      </div>
+
+      <div>
+        <div style="font-weight:800;font-size:13px;margin-bottom:6px">版本更新内容（v${esc(st.latestVersion)}）</div>
+        ${notes}
+      </div>
+
+      ${m.sha256 ? `<div class="muted-small">官方安装包校验码 (SHA-256)：<code>${esc(m.sha256)}</code></div>` : ''}
+      ${m.downloadPageUrl ? `<button class="grad-cta-btn" id="btnGoOfficialRelease">${ui('globe')} 前往官方发布页安全下载最新版</button>` : ''}
+    `, [
+      { label: '重新检查', onClick: () => openUpdateModal(true) },
+      { label: '关闭', className: 'btn-blue btn-sm', onClick: closeModal }
+    ], true);
+
+    const goBtn = $('btnGoOfficialRelease');
+    if (goBtn && m.downloadPageUrl) {
+      goBtn.onclick = () => api('/api/open-url', { method: 'POST', body: { url: m.downloadPageUrl } });
+    }
+  }
+
+  function renderBillboard() {
+    const bb = S.boot?.announcement?.data?.billboard;
+    const bar = $('mitaBillboard');
+    if (!bar) return;
+    if (!bb || !bb.title || !bb.url) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    $('bbPill').textContent = bb.pill || '🔥 推荐广告';
+    $('bbTitle').textContent = bb.title;
+    $('bbDesc').textContent = bb.desc || '';
+    $('bbCtaBtn').textContent = bb.ctaText || '立即访问 →';
+    $('bbMainLink').href = bb.url;
+    $('bbMainLink').onclick = e => {
+      e.preventDefault();
+      api('/api/open-url', { method: 'POST', body: { url: bb.url } }).catch(() => {});
+    };
+    $('bbCtaBtn').onclick = () => api('/api/open-url', { method: 'POST', body: { url: bb.url } }).catch(() => {});
+  }
+
+  function closeWelcomeAnnouncement() {
+    $('welcomeAnnBackdrop')?.classList.add('hidden');
+  }
+
+  async function openAnnouncementModal(forceRefresh = false) {
+    let annWrap = S.boot.announcement;
+    if (forceRefresh || !annWrap) {
+      try {
+        const r = await api(`/api/announcement${forceRefresh ? '?refresh=1' : ''}`);
+        annWrap = r.announcement;
+        S.boot.announcement = annWrap;
+        renderBillboard();
+      } catch (err) {
+        toast('获取远程公告失败：' + err.message, 'err');
+      }
+    }
+    const a = annWrap?.data;
+    if (!a) return;
+    const srcText = annWrap.source === 'remote' ? '云端实时公告' : annWrap.source === 'cache' ? '本地缓存公告' : '内置公告';
+
+    const renderBlock = b => {
+      if (b.type === 'grid2') {
+        return `<div class="ann-grid2">${b.items.map(it => `
+          <div class="ann-item-card">
+            <div class="ann-item-title">${esc(it.icon)} ${esc(it.title)}</div>
+            <div class="ann-item-text">${esc(it.text)}</div>
+          </div>
+        `).join('')}</div>`;
+      }
+      if (b.type === 'bullets') {
+        return `<div>${b.title ? `<div style="font-weight:800;margin-bottom:5px">${esc(b.title)}</div>` : ''}<ul class="upd-notes-list">${b.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+      }
+      if (b.type === 'paragraph') {
+        return `<div>${b.title ? `<div style="font-weight:800;margin-bottom:4px">${esc(b.title)}</div>` : ''}<div class="muted-small" style="font-size:13px;line-height:1.65;color:var(--text-secondary);white-space:pre-line">${esc(b.text)}</div></div>`;
+      }
+      if (b.type === 'callout') {
+        return `<div class="ann-callout tone-${esc(b.tone || 'blue')}">${b.title ? `<strong>${esc(b.title)}：</strong>` : ''}${esc(b.text)}</div>`;
+      }
+      if (b.type === 'image') {
+        const imgTag = `<img src="${esc(b.src)}" alt="${esc(b.alt)}" style="max-width:100%;border-radius:12px;border:1px solid var(--border)" />`;
+        return `<div style="text-align:center">${b.href ? `<a href="${esc(b.href)}" target="_blank" rel="noopener">${imgTag}</a>` : imgTag}</div>`;
+      }
+      return '';
+    };
+
+    $('waBadge').textContent = a.badge || '米塔驾驶舱 · 官方公告';
+    $('waUpdatedAt').textContent = a.updatedAt ? `${srcText} · ${a.updatedAt}` : srcText;
+    $('waPrivacyTag').textContent = a.privacyTag || '';
+    $('waTitle').textContent = a.title || '欢迎使用「米塔驾驶舱」';
+    $('waSubtitle').textContent = a.subtitle || '';
+    $('waFooterNote').textContent = a.footerNote || '';
+    $('btnWaConfirm').textContent = a.confirmText || '我知道了，开始使用米塔驾驶舱';
+
+    const bodyParts = [];
+    if (a.notice?.text) {
+      const tone = a.notice.type === 'warn' ? 'amber' : a.notice.type === 'tip' ? 'green' : 'blue';
+      const ico = a.notice.type === 'warn' ? '⚠️' : a.notice.type === 'tip' ? '💡' : '📢';
+      bodyParts.push(`<div class="ann-callout tone-${tone}">${ico} ${esc(a.notice.text)}</div>`);
+    }
+    (a.blocks || []).forEach(b => bodyParts.push(renderBlock(b)));
+    if (a.adCard) {
+      bodyParts.push(`
+        <div class="ann-ad-card">
+          <div style="min-width:0;flex:1">
+            <div class="mini-tag" style="margin-bottom:4px">${esc(a.adCard.tag)}</div>
+            <div style="font-weight:800;font-size:14px">${esc(a.adCard.title)}</div>
+            <div class="muted-small" style="margin-top:2px">${esc(a.adCard.description)}</div>
+          </div>
+          <button class="btn-blue btn-sm" id="btnOpenAnnAdUrl" type="button">${esc(a.adCard.ctaText || '立即访问 →')}</button>
+        </div>
+      `);
+    }
+    $('waDynamicBody').innerHTML = bodyParts.join('');
+    $('welcomeAnnBackdrop').classList.remove('hidden');
+
+    const adBtn = $('btnOpenAnnAdUrl');
+    if (adBtn && a.adCard?.url) {
+      adBtn.onclick = () => api('/api/open-url', { method: 'POST', body: { url: a.adCard.url } });
+    }
+  }
+
+  // Secondary Tabs
+  function renderGatewayTab() {
+    const { gateway, settings, platforms } = S.boot;
+    $('gwStatusPill').textContent = gateway.running ? '运行中' : '已停止';
+    $('gwStatusPill').className = `status-pill ${gateway.running ? 'ok' : ''}`;
+    $('gwEndpointText').textContent = gateway.endpoint;
+    $('btnGwToggle').textContent = gateway.running ? '停止网关' : '启动网关';
+    $('gwPortInput').value = settings.gateway.port || 18960;
+    $('gwDefaultGroupInput').innerHTML = platforms.filter(p => p.category !== 'ide').map(p => `<option value="${esc(p.id)}" ${p.id === settings.gateway.defaultModelGroup ? 'selected' : ''}>${esc(p.fullName)}</option>`).join('');
+    $('gwFailoverInput').checked = Boolean(settings.gateway.autoFailoverOn429);
+    $('gwRequireAuthInput').checked = Boolean(settings.gateway.requireLocalAuth);
+    $('gwLocalKeyInput').value = settings.gateway.localApiKey || '';
+    $('gwLogReqsInput').checked = Boolean(settings.gateway.logRequests);
+    $('gwCodeSnippet').textContent =
+`$env:OPENAI_BASE_URL="${gateway.endpoint}"
+$env:OPENAI_API_KEY="${settings.gateway.localApiKey || 'sk-mita-local'}"
+
+# 终端一键切号 / 轮换（在安装目录或已配置 PATH 时）：
+mita-cockpit next codex
+mita-cockpit next claude`;
+
+    const logs = gateway.recentLogs || [];
+    $('gatewayLogsBody').innerHTML = logs.length === 0
+      ? '<tr><td colspan="7" class="muted-small" style="text-align:center;padding:18px">暂无转发日志。</td></tr>'
+      : logs.map(l => `
+        <tr>
+          <td>${new Date(l.ts).toLocaleTimeString('zh-CN')}</td>
+          <td><span class="mini-tag">${esc(l.modelGroup)}</span></td>
+          <td>${esc(l.accountName)} ${l.failover ? '<span class="mini-tag" style="color:#d97706">自动切号</span>' : ''}</td>
+          <td><code>${esc(l.model)}</code></td>
+          <td><span class="status-pill ${l.status >= 200 && l.status < 300 ? 'ok' : ''}">${esc(l.status)}</span></td>
+          <td>${l.latencyMs ?? '-'} ms</td>
+          <td>${fmtNum((l.promptTokens || 0) + (l.completionTokens || 0))}</td>
+        </tr>
+      `).join('');
+  }
+
+  function renderRadarTab() {
+    const { tools } = S.boot;
+    const kw = ($('radarSearch').value || '').trim().toLowerCase();
+    const onlyInst = $('radarOnlyInstalled').checked;
+    $('radarDiskSummary').textContent = `发现 ${tools.summary.installedCount} 款工具 · 配置占 ${fmtBytes(tools.summary.totalConfigBytes)}`;
+    const items = tools.items.filter(t => (!onlyInst || t.installed) && (!kw || `${t.name} ${t.description}`.toLowerCase().includes(kw)));
+    $('radarGrid').innerHTML = items.map(t => `
+      <div class="cp-card">
+        <div class="cp-card-head">
+          <span class="cp-title">${esc(t.name)}</span>
+          <span class="${t.running ? 'badge-running' : 'badge-stopped'}">${t.running ? `运行中 ${t.processMemMb}MB` : t.installed ? '已安装' : '未安装'}</span>
+        </div>
+        <div class="muted-small">${esc(t.description)}</div>
+        <div class="muted-small">EXE: ${esc(t.executablePath || '未自动检测')}</div>
+        <div class="row-gap">
+          ${t.configDirs[0] ? `<button class="pill-btn" data-openpath="${esc(t.configDirs[0].path)}">打开目录</button>` : ''}
+          <button class="pill-btn" data-setexe="${esc(t.id)}">指定路径</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderSettingsTab() {
+    const { settings, snapshots, accountsRootDir, updateStatus, appVersion } = S.boot;
+    $('setBrandName').value = settings.brand.appName || '';
+    $('setBrandBadge').value = settings.brand.badge || '米塔';
+    $('setAlertPct').value = settings.brand.alertThresholdPct ?? 80;
+    $('accountsRootHint').textContent = accountsRootDir || '';
+    $('setSchedEnabled').checked = Boolean(settings.scheduler.enabled);
+    $('setSchedInterval').value = settings.scheduler.intervalMinutes || 15;
+    $('setSchedPing').checked = Boolean(settings.scheduler.pingActiveAccounts);
+    $('setSchedReset').checked = Boolean(settings.scheduler.autoResetExpiredQuotas);
+    $('schedStatusNote').textContent = `上次运行：${settings.scheduler.lastRunAt ? fmtShortTime(settings.scheduler.lastRunAt) : '尚未运行'} · ${settings.scheduler.lastSummary || ''}`;
+
+    const u = settings.update || {};
+    $('setUpdRepo').value = u.repo || 'kokilathotamahadeva-tech/mitaaita';
+    $('setUpdBranch').value = u.branch || 'main';
+    $('setUpdManifest').value = u.manifestFile || 'cockpit-update.json';
+    $('setUpdAnnFile').value = u.announcementFile || 'cockpit-announcement.json';
+    $('setUpdCustomUrl').value = u.customManifestUrl || '';
+    $('setUpdCustomAnnUrl').value = u.customAnnouncementUrl || '';
+    $('setUpdAutoCheck').checked = u.autoCheckOnStart !== false;
+    if (updateStatus) {
+      $('updateStatusLine').textContent = updateStatus.hasUpdate
+        ? `发现新版本 v${updateStatus.latestVersion}（当前 v${appVersion || updateStatus.currentVersion}）`
+        : `当前 v${appVersion || updateStatus.currentVersion} 已是最新（清单 v${updateStatus.latestVersion}）`;
+      $('updateMirrorsHint').textContent = updateStatus.checkedAt
+        ? `上次检查：${fmtShortTime(updateStatus.checkedAt)}`
+        : '双源：GitHub Raw + jsDelivr';
+    }
+
+    $('snapshotsList').innerHTML = snapshots.length === 0
+      ? '<div class="muted-small">暂无脱敏快照。</div>'
+      : snapshots.map(s => `
+        <div class="hist-row">
+          <div><strong>${esc(s.label)}</strong> <span class="mini-tag">${fmtBytes(s.bytes)}</span> <span class="muted-small">${fmtShortTime(s.createdAt)}</span></div>
+          <button class="pill-btn" data-restoresnap="${esc(s.id)}">还原</button>
+        </div>
+      `).join('');
+  }
+
+  async function loadReaReport() {
+    try {
+      const r = await api('/api/rea-report');
+      $('reaReportContent').textContent = r.markdown || '';
+      S.reaLoaded = true;
+    } catch (err) { $('reaReportContent').textContent = '加载失败：' + err.message; }
+  }
+
+  function applyThemeAndBrand() {
+    const b = S.boot.settings.brand;
+    document.documentElement.dataset.theme = b.theme === 'dark' ? 'dark' : 'light';
+    if (document.documentElement.getAttribute('data-crazy-mita') !== '1') {
+      document.title = `${b.appName} · ${S.page === 'dashboard' ? '仪表盘' : '账号管理'}`;
+      $('brandBadge').textContent = (b.badge || '米塔').slice(0, 4);
+    }
+    window.dispatchEvent(new CustomEvent('mita:theme-changed', { detail: { theme: document.documentElement.dataset.theme } }));
+  }
+
+  function renderCurrentPage() {
+    applyThemeAndBrand();
+    renderUpdateIndicators();
+    renderBillboard();
+    renderRail();
+    if (S.page === 'dashboard') renderDashboard();
+    else {
+      renderAccountsHeader();
+      if (S.subtab === 'grid') renderAccountsGrid();
+      if (S.subtab === 'gateway') renderGatewayTab();
+      if (S.subtab === 'radar') renderRadarTab();
+      if (S.subtab === 'settings') renderSettingsTab();
+    }
+  }
+
+  async function refreshBootstrap(silent = false) {
+    try {
+      S.boot = await api('/api/bootstrap');
+      renderCurrentPage();
+      if (!silent) toast('已同步最新账号状态', 'ok');
+    } catch (err) { toast('同步失败：' + err.message, 'err'); }
+  }
+
+  async function toggleGateway() {
+    try {
+      if (S.boot.gateway.running) {
+        await api('/api/gateway/stop', { method: 'POST' });
+        toast('本地网关已停止');
+      } else {
+        await api('/api/gateway/start', { method: 'POST', body: { port: S.boot.settings.gateway.port || 18960 } });
+        toast('本地网关已启动', 'ok');
+      }
+      await refreshBootstrap(true);
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  async function doSwitch(id) {
+    try {
+      const r = await api(`/api/accounts/${encodeURIComponent(id)}/switch`, { method: 'POST', body: {} });
+      const res = r.result;
+      let msg = `已切换 [${res.switched.modelGroup}] → ${res.switched.toName}`;
+      if (res.cliSync?.actions?.length) msg += `（${res.cliSync.actions[0]}）`;
+      if (res.ideLaunch?.launched) msg += `（已拉起独立 IDE）`;
+      toast(msg, 'ok');
+      window.dispatchEvent(new CustomEvent('mita:account-switched', { detail: { id } }));
+      await refreshBootstrap(true);
+    } catch (err) { toast('切号失败：' + err.message, 'err'); }
+  }
+
+  async function doCycleCurrent() {
+    const target = S.platform === 'all' ? (S.boot.settings.gateway.defaultModelGroup || 'codex') : S.platform;
+    try {
+      const r = await api(`/api/accounts/group/${encodeURIComponent(target)}/next`, { method: 'POST', body: {} });
+      toast(`[${target}] 已轮换：${r.result.switched.fromName} → ${r.result.switched.toName}`, 'ok');
+      window.dispatchEvent(new CustomEvent('mita:account-switched', { detail: { group: target } }));
+      await refreshBootstrap(true);
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  // Event delegation
+  document.addEventListener('click', async e => {
+    const goDash = e.target.closest('[data-go-dashboard]');
+    if (goDash) return showDashboard();
+
+    const openPlat = e.target.closest('[data-open-platform]');
+    if (openPlat) return showAccountsPage(openPlat.dataset.openPlatform, 'grid');
+
+    const openSub = e.target.closest('[data-open-subtab]');
+    if (openSub) return showAccountsPage(S.platform, openSub.dataset.openSubtab);
+
+    const subTabBtn = e.target.closest('.sub-tab');
+    if (subTabBtn) return showAccountsPage(S.platform, subTabBtn.dataset.subtab);
+
+    const subJump = e.target.closest('[data-subtab-jump]');
+    if (subJump) return showAccountsPage(S.platform, subJump.dataset.subtabJump);
+
+    if (e.target.closest('#btnRailTheme')) {
+      const next = S.boot.settings.brand.theme === 'dark' ? 'light' : 'dark';
+      await api('/api/settings/brand', { method: 'PUT', body: { theme: next } });
+      return refreshBootstrap(true);
+    }
+
+    const refGroup = e.target.closest('[data-refresh-group]');
+    if (refGroup) {
+      toast('正在刷新该平台真实额度...', 'info');
+      await api('/api/accounts/refresh-group', { method: 'POST', body: { modelGroup: refGroup.dataset.refreshGroup } });
+      await refreshBootstrap(true);
+      return toast('已刷新真实额度与状态', 'ok');
+    }
+
+    const qImp = e.target.closest('[data-quick-import]');
+    if (qImp) return openSecureImportModal(qImp.dataset.quickImport);
+
+    const qCli = e.target.closest('[data-quick-cli]');
+    if (qCli) {
+      qCli.disabled = true;
+      qCli.textContent = '纳管中...';
+      try {
+        const r = await api('/api/import/cli', { method: 'POST', body: { kind: qCli.dataset.quickCli, name: '' } });
+        await refreshBootstrap(true);
+        toast(`已加密纳管真实账号：${r.item.name}`, 'ok');
+      } catch (err) {
+        qCli.disabled = false; qCli.textContent = '立即安全纳管';
+        toast(err.message, 'err');
+      }
+      return;
+    }
+
+    if (e.target.closest('#btnEmptyGuide')) return $('btnDashHelp').click();
+
+    const refBtn = e.target.closest('[data-refresh-all]');
+    if (refBtn) return refreshBootstrap(false);
+
+    const togHide = e.target.closest('[data-toggle-dash-hide]');
+    if (togHide) {
+      const pid = togHide.dataset.toggleDashHide;
+      if (S.hiddenDashPlatforms.has(pid)) S.hiddenDashPlatforms.delete(pid);
+      else S.hiddenDashPlatforms.add(pid);
+      return renderDashboard();
+    }
+
+    const sw = e.target.closest('[data-switch]');
+    if (sw) return doSwitch(sw.dataset.switch);
+
+    const gwT = e.target.closest('[data-gw-toggle]');
+    if (gwT) return toggleGateway();
+
+    const cycNow = e.target.closest('[data-cycle-now]');
+    if (cycNow) return doCycleCurrent();
+
+    const togFo = e.target.closest('[data-toggle-failover]');
+    if (togFo) {
+      await api('/api/gateway/config', { method: 'PUT', body: { autoFailoverOn429: !S.boot.settings.gateway.autoFailoverOn429 } });
+      await refreshBootstrap(true);
+      return toast('已切换 429 自动故障切号', 'ok');
+    }
+
+    const togKey = e.target.closest('[data-toggle-gwkey]');
+    if (togKey) { S.showGwKey = !S.showGwKey; return renderAccountsGrid(); }
+
+    const copyBtn = e.target.closest('[data-copy]');
+    if (copyBtn) { await navigator.clipboard.writeText(copyBtn.dataset.copy); return toast('已复制到剪贴板', 'ok'); }
+
+    const copyGw = e.target.closest('[data-copy-gw-snippet]');
+    if (copyGw) {
+      const s = `$env:OPENAI_BASE_URL="${S.boot.gateway.endpoint}"\n$env:OPENAI_API_KEY="${S.boot.settings.gateway.localApiKey || 'sk-mita-local'}"`;
+      await navigator.clipboard.writeText(s);
+      return toast('已复制网关接入命令', 'ok');
+    }
+
+    const copyAccCli = e.target.closest('[data-copy-acc-cli]');
+    if (copyAccCli) {
+      await navigator.clipboard.writeText(`node src/cli.mjs switch ${copyAccCli.dataset.copyAccCli}`);
+      return toast('已复制该账号一键切号命令', 'ok');
+    }
+
+    const togPool = e.target.closest('[data-toggle-pool]');
+    if (togPool) {
+      const acc = S.boot.accounts.find(a => a.id === togPool.dataset.togglePool);
+      if (acc) {
+        await api(`/api/accounts/${encodeURIComponent(acc.id)}`, { method: 'PUT', body: { inGatewayPool: !(acc.inGatewayPool !== false) } });
+        await refreshBootstrap(true);
+        toast(acc.inGatewayPool !== false ? '已移出 API 网关池' : '已加入 API 网关池', 'ok');
+      }
+      return;
+    }
+
+    const infoBtn = e.target.closest('[data-infoacc]');
+    if (infoBtn) {
+      const acc = S.boot.accounts.find(a => a.id === infoBtn.dataset.infoacc);
+      if (acc) openAccountInfoModal(acc);
+      return;
+    }
+
+    const editBtn = e.target.closest('[data-editacc]');
+    if (editBtn) {
+      const acc = S.boot.accounts.find(a => a.id === editBtn.dataset.editacc);
+      if (acc) openEditAccountModal(acc);
+      return;
+    }
+
+    const expOne = e.target.closest('[data-export-one]');
+    if (expOne) return openEncryptedExportModal([expOne.dataset.exportOne]);
+
+    const delBtn = e.target.closest('[data-delacc]');
+    if (delBtn) {
+      if (!confirm('确认安全擦除并删除该账号的独立封装目录（含 vault.enc 加密凭据）？')) return;
+      await api(`/api/accounts/${encodeURIComponent(delBtn.dataset.delacc)}`, { method: 'DELETE' });
+      await refreshBootstrap(true);
+      return toast('账号已安全擦除删除', 'ok');
+    }
+
+    const pingBtn = e.target.closest('[data-ping]');
+    if (pingBtn) {
+      try {
+        toast('正在查询真实额度与连通状态...', 'info');
+        const r = await api(`/api/accounts/${encodeURIComponent(pingBtn.dataset.ping)}/refresh`, { method: 'POST' });
+        await refreshBootstrap(true);
+        if (r.result.ok) {
+          const msg = r.result.source === 'live_api'
+            ? `已同步官方实时额度 (5h: ${r.result.primary?.remainingPct ?? '--'}% / 周: ${r.result.secondary?.remainingPct ?? '--'}%)`
+            : r.result.source === 'local_session'
+              ? `已读取本机 Codex 实测额度 (5h: ${r.result.primary?.remainingPct ?? '--'}% / 周: ${r.result.secondary?.remainingPct ?? '--'}%)`
+              : `连通正常 (${r.result.latencyMs ?? 0}ms)`;
+          toast(msg, 'ok');
+        } else {
+          toast(`未能获取实时额度：${r.result.error || r.result.status}`, 'err');
+        }
+      } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+
+    const openP = e.target.closest('[data-openpath]');
+    if (openP) {
+      try { await api('/api/open-path', { method: 'POST', body: { path: openP.dataset.openpath } }); }
+      catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+
+    const setExe = e.target.closest('[data-setexe]');
+    if (setExe) {
+      const tid = setExe.dataset.setexe;
+      const cur = S.boot.tools.items.find(x => x.id === tid);
+      openModal(`指定 ${cur?.name || tid} 可执行文件`, `<label>绝对路径<input type="text" id="mExe" value="${esc(cur?.executablePath || '')}" /></label>`, [
+        { label: '取消', onClick: closeModal },
+        {
+          label: '保存', className: 'btn-blue btn-sm',
+          onClick: async () => {
+            await api('/api/tools/override', { method: 'POST', body: { toolId: tid, exePath: $('mExe').value } });
+            closeModal(); await refreshBootstrap(true); toast('路径已保存', 'ok');
+          }
+        }
+      ]);
+      return;
+    }
+
+    const rs = e.target.closest('[data-restoresnap]');
+    if (rs) {
+      if (!confirm('确认还原此脱敏快照？')) return;
+      await api(`/api/snapshots/${encodeURIComponent(rs.dataset.restoresnap)}/restore`, { method: 'POST' });
+      await refreshBootstrap(true);
+      toast('快照还原完成', 'ok');
+    }
+  });
+
+  document.addEventListener('change', e => {
+    if (e.target.matches('[data-sel]')) {
+      const id = e.target.dataset.sel;
+      if (e.target.checked) S.selectedIds.add(id);
+      else S.selectedIds.delete(id);
+      const cnt = $('selectedCounter');
+      cnt.classList.toggle('hidden', S.selectedIds.size === 0);
+      cnt.textContent = `已选 ${S.selectedIds.size} 项`;
+    }
+  });
+
+  // Top & Control Bindings
+  $('btnRailUpdatePill').onclick = () => openUpdateModal(false);
+  $('btnBrandHome').onclick = showDashboard;
+  $('btnRailDashboard').onclick = showDashboard;
+  $('btnDashAllAccounts').onclick = () => showAccountsPage('all', 'grid');
+  $('btnOpenLayoutModal').onclick = openLayoutModal;
+  $('btnOpenHistoryDrawer').onclick = openHistoryModal;
+  $('btnOpenAnnouncement').onclick = () => openAnnouncementModal(false);
+  $('btnAcctAnnouncement').onclick = () => openAnnouncementModal(false);
+  $('bbAnnBtn').onclick = () => openAnnouncementModal(false);
+  $('btnWaCloseX').onclick = closeWelcomeAnnouncement;
+  $('btnWaConfirm').onclick = closeWelcomeAnnouncement;
+  $('btnWaRefresh').onclick = () => openAnnouncementModal(true);
+  $('welcomeAnnBackdrop').onclick = e => { if (e.target === $('welcomeAnnBackdrop')) closeWelcomeAnnouncement(); };
+  $('btnDashUpdate').onclick = () => openUpdateModal(true);
+  $('versionPill').onclick = () => openUpdateModal(true);
+  $('btnSetViewAnn').onclick = () => openAnnouncementModal(true);
+  $('btnSetCheckUpdate').onclick = () => openUpdateModal(true);
+  $('btnSaveUpdateCfg').onclick = async () => {
+    try {
+      await api('/api/update/config', {
+        method: 'PUT',
+        body: {
+          repo: $('setUpdRepo').value,
+          branch: $('setUpdBranch').value,
+          manifestFile: $('setUpdManifest').value,
+          announcementFile: $('setUpdAnnFile').value,
+          customManifestUrl: $('setUpdCustomUrl').value,
+          customAnnouncementUrl: $('setUpdCustomAnnUrl').value,
+          autoCheckOnStart: $('setUpdAutoCheck').checked
+        }
+      });
+      await refreshBootstrap(true);
+      toast('更新源与远程公告配置已保存', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  $('btnDashHelp').onclick = () => openModal('米塔驾驶舱 v3.0 安全封装说明', `
+    <div class="form-stack">
+      <div><strong>1. 以账号为单位独立封装：</strong>每个账号独占 <code>data/accounts/&lt;id&gt;/</code> 目录，分离存储公开元数据 <code>account.json</code> 与加密凭据 <code>vault.enc</code>。</div>
+      <div><strong>2. 静态加密与权限隔离：</strong>所有密钥与登录快照均使用 <code>AES-256-GCM</code> 加密落盘，主密钥通过 Windows NTFS ACL 锁定为仅当前用户可读。</div>
+      <div><strong>3. 官方隔离导入与安全擦除：</strong>官方登录流在独立 <code>data/tmp-login/</code> 运行，绝不干扰默认实例；导入成功后立即零字节覆写擦除临时文件。</div>
+      <div><strong>4. 迁移安全：</strong>导出包采用 <code>PBKDF2-SHA256 (200,000次) + AES-256-GCM</code> 口令认证加密，导入时自动执行去重指纹与原型污染防护。</div>
+    </div>
+  `, [{ label: '明白了', className: 'btn-blue btn-sm', onClick: closeModal }]);
+
+  $('platformSelectPill').onchange = () => showAccountsPage($('platformSelectPill').value, S.subtab);
+  $('accountSearch').oninput = () => renderAccountsGrid();
+  $('accountFilterSel').onchange = () => renderAccountsGrid();
+  $('accountSortSel').onchange = () => renderAccountsGrid();
+  $('btnViewCard').onclick = () => { S.viewMode = 'card'; renderAccountsGrid(); };
+  $('btnViewList').onclick = () => { S.viewMode = 'list'; renderAccountsGrid(); };
+  $('btnOpenImportModal').onclick = () => openSecureImportModal();
+  $('btnExportVaultAll').onclick = () => openEncryptedExportModal([...S.selectedIds]);
+  $('btnTogglePrivacy').onclick = () => { S.privacyMode = !S.privacyMode; renderCurrentPage(); toast(S.privacyMode ? '已开启隐私遮罩' : '已关闭隐私遮罩'); };
+  $('btnRefreshGrid').onclick = () => refreshBootstrap(false);
+  $('btnStripRefresh').onclick = () => refreshBootstrap(false);
+  $('btnCyclePlatform').onclick = doCycleCurrent;
+  $('chkSelectAll').onchange = e => {
+    const f = getFilteredAccounts();
+    if (e.target.checked) f.forEach(a => S.selectedIds.add(a.id));
+    else S.selectedIds.clear();
+    renderAccountsGrid();
+  };
+
+  $('btnGwToggle').onclick = toggleGateway;
+  $('btnCopyGwSnippet').onclick = async () => { await navigator.clipboard.writeText($('gwCodeSnippet').textContent); toast('已复制', 'ok'); };
+  $('btnSaveGwCfg').onclick = async () => {
+    await api('/api/gateway/config', {
+      method: 'PUT',
+      body: {
+        port: Number($('gwPortInput').value) || 18960,
+        defaultModelGroup: $('gwDefaultGroupInput').value,
+        autoFailoverOn429: $('gwFailoverInput').checked,
+        requireLocalAuth: $('gwRequireAuthInput').checked,
+        localApiKey: $('gwLocalKeyInput').value,
+        logRequests: $('gwLogReqsInput').checked
+      }
+    });
+    await refreshBootstrap(true);
+    toast('网关配置已保存', 'ok');
+  };
+  $('btnRefreshLogs').onclick = () => refreshBootstrap(true);
+  $('btnClearLogs').onclick = async () => { await api('/api/gateway/logs', { method: 'DELETE' }); await refreshBootstrap(true); toast('日志已清空', 'ok'); };
+
+  $('radarSearch').oninput = () => renderRadarTab();
+  $('radarOnlyInstalled').onchange = () => renderRadarTab();
+  $('btnRescanRadar').onclick = () => refreshBootstrap(false);
+
+  $('btnSaveBrand').onclick = async () => {
+    await api('/api/settings/brand', {
+      method: 'PUT',
+      body: { appName: $('setBrandName').value, badge: $('setBrandBadge').value, alertThresholdPct: Number($('setAlertPct').value) || 80 }
+    });
+    await refreshBootstrap(true);
+    toast('外观设置已保存', 'ok');
+  };
+  $('btnOpenAccountsRoot').onclick = () => api('/api/open-path', { method: 'POST', body: { path: S.boot.accountsRootDir } });
+  $('btnOpenBackupsDir').onclick = () => api('/api/open-path', { method: 'POST', body: { path: S.boot.cliBackupsDir || S.boot.accountsRootDir } });
+  $('btnSaveSched').onclick = async () => {
+    await api('/api/scheduler', {
+      method: 'PUT',
+      body: {
+        enabled: $('setSchedEnabled').checked,
+        intervalMinutes: Number($('setSchedInterval').value) || 15,
+        pingActiveAccounts: $('setSchedPing').checked,
+        autoResetExpiredQuotas: $('setSchedReset').checked
+      }
+    });
+    await refreshBootstrap(true);
+    toast('巡检设置已保存', 'ok');
+  };
+  $('btnRunSchedNow').onclick = async () => {
+    const r = await api('/api/scheduler/run', { method: 'POST' });
+    await refreshBootstrap(true);
+    toast('巡检完成：' + r.scheduler.lastSummary, 'ok');
+  };
+  $('btnCreateSnapshot').onclick = async () => {
+    await api('/api/snapshots', { method: 'POST', body: { label: $('snapLabelInput').value } });
+    $('snapLabelInput').value = '';
+    await refreshBootstrap(true);
+    toast('脱敏快照已创建', 'ok');
+  };
+  $('btnReloadRea').onclick = () => { S.reaLoaded = false; loadReaReport(); };
+  $('btnOpenReaFolder').onclick = () => api('/api/open-path', { method: 'POST', body: { path: S.boot.reaReportDir || S.boot.accountsRootDir } });
+  $('btnCloseModal').onclick = closeModal;
+  $('modalBackdrop').onclick = e => { if (e.target === $('modalBackdrop')) closeModal(); };
+
+  setInterval(() => {
+    document.querySelectorAll('[data-cd]').forEach(el => { if (el.dataset.cd) el.textContent = fmtCountdown(el.dataset.cd); });
+  }, 1000);
+
+  hydrateStaticIcons();
+  refreshBootstrap(true).then(() => {
+    if (!sessionStorage.getItem('mita_cockpit_ann_shown') && S.boot?.announcement?.data) {
+      sessionStorage.setItem('mita_cockpit_ann_shown', '1');
+      openAnnouncementModal(true);
+    }
+  });
+})();

@@ -1,0 +1,20 @@
+{
+  "name": "mita-cockpit",
+  "version": "3.2.0",
+  "private": true,
+  "type": "module",
+  "description": "米塔驾驶舱 v3.2.0 — 跨平台本地同模型多账号 AES-256-GCM 独立封装、隐私模式官方登录与一键切换桌面工具 (Windows / macOS / Linux)",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "cli": "node src/cli.mjs",
+    "test:e2e": "node scripts/verify-e2e.mjs",
+    "verify:av": "node scripts/verify-av-hygiene.mjs",
+    "build:exe": "powershell -ExecutionPolicy Bypass -File scripts/build-exe.ps1",
+    "build:portable": "powershell -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
+    "build:installer": "powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1",
+    "build:unix": "python scripts/build-unix-packages.py"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

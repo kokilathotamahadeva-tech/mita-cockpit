@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>米塔驾驶舱 · 仪表盘</title>
+  <link rel="icon" type="image/png" href="/app-icon.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="cockpit-shell">
+    <!-- Slim Left Icon Rail (Exact Cockpit Proportion) -->
+    <aside class="icon-rail">
+      <div class="rail-top">
+        <button class="rail-update-pill hidden" id="btnRailUpdatePill" title="发现新版本，点击查看更新">更新</button>
+        <button class="rail-brand-pill" id="btnBrandHome" title="米塔驾驶舱 · 返回仪表盘">
+          <span id="brandBadge">米塔</span>
+        </button>
+        <button class="rail-mita-btn" id="btnRailDashboard" title="米塔驾驶舱 · 点我试试？（右键可换装）">
+          <img class="rail-mita-img" src="/mita/chibi.png" alt="袖珍米塔" draggable="false" />
+        </button>
+      </div>
+      <div class="mita-speech-bubble" id="mitaSpeechBubble" aria-live="polite"></div>
+
+      <div class="rail-divider"></div>
+
+      <!-- Platform / Brand Vector Icons -->
+      <nav class="rail-platforms" id="railPlatforms"></nav>
+
+      <!-- Bottom Utility Lucide Icons -->
+      <div class="rail-bottom" id="railBottom"></div>
+    </aside>
+
+    <!-- Main Frosted Daylight Canvas -->
+    <div class="canvas-area">
+      <!-- Top Slim Remote Announcement Billboard (1:1 Parity with 米塔检测 & 米塔公告管理台.exe) -->
+      <div class="mita-billboard hidden" id="mitaBillboard">
+        <a class="bb-main-link" id="bbMainLink" href="https://compare.mitaaita.com/" target="_blank" rel="noopener">
+          <span class="bb-pill" id="bbPill">🔥 推荐广告</span>
+          <strong class="bb-title" id="bbTitle">米塔 AI 模型对比站</strong>
+          <span class="bb-desc" id="bbDesc"></span>
+        </a>
+        <div class="bb-right">
+          <button class="bb-cta-btn" id="bbCtaBtn" type="button">立即访问 →</button>
+          <button class="bb-ann-btn" id="bbAnnBtn" type="button" title="查看最新远程公告">📢 公告</button>
+        </div>
+      </div>
+
+      <!-- VIEW 1: 仪表盘 (Cockpit Home Screen — Screenshot 4 & 5!) -->
+      <section class="page-view active" id="view-dashboard">
+        <header class="dash-header">
+          <div class="dash-title-wrap">
+            <h1>仪表盘</h1>
+            <button class="icon-ghost-sm" id="btnDashHelp" title="安全封装架构说明"></button>
+          </div>
+          <div class="dash-actions">
+            <button class="pill-btn" id="btnDashAllAccounts">查看所有账号</button>
+            <button class="pill-btn" id="btnOpenLayoutModal">平台布局</button>
+            <button class="pill-btn" id="btnOpenHistoryDrawer"><span id="icoBell"></span> 切号日志</button>
+            <button class="pill-btn" id="btnOpenAnnouncement">公告</button>
+            <button class="pill-btn accent-pill" id="btnDashUpdate">检查更新</button>
+          </div>
+        </header>
+
+        <div class="workspace-scroll">
+          <div class="alert-banner hidden" id="dashAlertBanner"></div>
+
+          <!-- 4-Column Platform Stat Tiles Grid (Exact Screenshot 5!) -->
+          <div class="stat-tiles-grid" id="dashStatTiles"></div>
+
+          <!-- Per-Platform Side-by-Side Comparison Cards (当前账户 | 推荐账号 — Screenshot 4 & 5!) -->
+          <div class="platform-sections" id="dashPlatformSections"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: 账号管理 (Platform Account Grid — Screenshot 1 & 3!) -->
+      <section class="page-view" id="view-accounts">
+        <header class="acct-header">
+          <div class="acct-row-1">
+            <div class="dash-title-wrap">
+              <h1>账号管理</h1>
+              <span class="title-chip" id="acctEncChip">AES-256-GCM 独立目录封装</span>
+            </div>
+            <div class="header-right row-gap">
+              <button class="pill-btn" id="btnAcctAnnouncement" title="查看远程公告">公告</button>
+              <button class="version-pill clickable" id="versionPill" title="点击检查软件更新与查看更新日志">
+                <span class="green-dot" id="versionDot"></span>
+                <span id="versionText">桌面版 v3.2.0</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="acct-row-2">
+            <div class="plat-pill-wrap">
+              <span class="plat-pill-ico" id="platPillIco"></span>
+              <select id="platformSelectPill" class="plat-select-pill" title="切换平台"></select>
+            </div>
+            <div class="sub-tabs" id="subTabs">
+              <button class="sub-tab active" data-subtab="grid">账号总览</button>
+              <button class="sub-tab" data-subtab="gateway">API 网关</button>
+              <button class="sub-tab" data-subtab="radar">本机雷达</button>
+              <button class="sub-tab" data-subtab="settings">备份与设置</button>
+              <button class="sub-tab" data-subtab="rea">REA 档案</button>
+            </div>
+          </div>
+        </header>
+
+        <div class="workspace-scroll">
+          <!-- Subtab: 账号总览 -->
+          <div class="subtab-panel active" id="subtab-grid">
+            <!-- Local Token Summary Strip -->
+            <div class="frosted-strip summary-strip">
+              <div class="strip-left">
+                <span class="strip-label">本地网关累计</span>
+                <span class="mini-tag" id="stripGroupTag">全部平台</span>
+                <span class="muted-small" id="stripCliInfo">检测中...</span>
+              </div>
+              <div class="strip-center">
+                <span>合计 <strong id="stripTotalTokens">0</strong> Tokens · <strong id="stripTotalReqs">0</strong> 次请求 · <strong id="stripTotalFailovers">0</strong> 次自动切号</span>
+              </div>
+              <div class="strip-right">
+                <button class="icon-sq" id="btnStripRefresh" title="刷新"></button>
+                <button class="pill-btn" data-subtab-jump="gateway">网关详情</button>
+              </div>
+            </div>
+
+            <!-- Frosted Pill Search & Control Toolbar -->
+            <div class="frosted-strip toolbar-strip">
+              <div class="toolbar-left">
+                <div class="search-box">
+                  <span id="icoSearch" class="search-ico"></span>
+                  <input type="text" id="accountSearch" placeholder="搜索账号、备注、模型..." />
+                </div>
+                <div class="view-seg">
+                  <button class="seg-btn active" id="btnViewCard" title="卡片视图"></button>
+                  <button class="seg-btn" id="btnViewList" title="列表视图"></button>
+                </div>
+                <select id="accountFilterSel" class="toolbar-select">
+                  <option value="all">筛选：全部</option>
+                  <option value="active">仅当前生效</option>
+                  <option value="pool">仅 API 网关池</option>
+                  <option value="encrypted">已加密凭据</option>
+                </select>
+                <select id="accountSortSel" class="toolbar-select">
+                  <option value="priority">按优先级</option>
+                  <option value="remaining">按剩余额度</option>
+                  <option value="switched">按切换时间</option>
+                  <option value="created">按创建时间</option>
+                </select>
+              </div>
+              <div class="toolbar-right">
+                <button class="blue-plus-btn" id="btnOpenImportModal" title="安全添加 / 导入账号"></button>
+                <button class="icon-sq" id="btnExportVaultAll" title="加密导出全部账号包 (.mita-vault)"></button>
+                <button class="icon-sq" id="btnTogglePrivacy" title="隐私模式（遮罩名称与标识）"></button>
+                <button class="icon-sq" id="btnRefreshGrid" title="刷新账号状态"></button>
+              </div>
+            </div>
+
+            <!-- Subfilter Bar -->
+            <div class="subfilter-row">
+              <div class="subfilter-left">
+                <label class="chk-plain"><input type="checkbox" id="chkSelectAll" /> 全选</label>
+                <span class="muted-small hidden" id="selectedCounter"></span>
+              </div>
+              <div class="subfilter-center" id="subfilterGroupPills"></div>
+              <div class="subfilter-right">
+                <button class="pill-btn accent-pill" id="btnCyclePlatform">轮换下个号</button>
+              </div>
+            </div>
+
+            <!-- 2-Column Cockpit Grid (API Service Card + Account Cards) -->
+            <div class="cockpit-grid" id="cardsGrid"></div>
+
+            <!-- List View Table -->
+            <div class="frosted-card hidden" id="listViewWrap">
+              <div class="table-wrap">
+                <table class="clean-table">
+                  <thead>
+                    <tr><th>状态</th><th>账号</th><th>平台 / 模型</th><th>套餐</th><th>5h 剩余</th><th>周期剩余</th><th>封装安全状态</th><th>操作</th></tr>
+                  </thead>
+                  <tbody id="accountsTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="footer-bar">
+              <span class="muted-small" id="footerCountText">显示 0 - 0 条，共 0 条</span>
+              <div class="row-gap">
+                <span class="footer-pill">右键系统托盘可秒切同模型账号</span>
+                <span class="footer-pill">第 1 / 1 页</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab: API 网关 -->
+          <div class="subtab-panel" id="subtab-gateway">
+            <div class="frosted-card gw-banner">
+              <div>
+                <div class="gw-banner-title">
+                  <span class="status-pill" id="gwStatusPill">已停止</span>
+                  <strong id="gwEndpointText">http://127.0.0.1:18960/v1</strong>
+                </div>
+                <div class="muted-small">按模型名自动匹配当前激活账号，支持 429 / 402 自动故障切换到同模型备用号并重试</div>
+              </div>
+              <div class="row-gap">
+                <button class="pill-btn" id="btnCopyGwSnippet">复制接入命令</button>
+                <button class="btn-blue" id="btnGwToggle">启动网关</button>
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="frosted-card">
+                <div class="card-head-sm"><span>路由与自动故障切号策略</span><button class="btn-blue btn-sm" id="btnSaveGwCfg">保存配置</button></div>
+                <div class="form-stack">
+                  <label>监听端口 (127.0.0.1)<input type="number" id="gwPortInput" min="1024" max="65535" /></label>
+                  <label>默认兜底平台<select id="gwDefaultGroupInput"></select></label>
+                  <label class="chk-plain"><input type="checkbox" id="gwFailoverInput" /> 开启同模型 429 / 402 自动故障切号</label>
+                  <label class="chk-plain"><input type="checkbox" id="gwRequireAuthInput" /> 开启本地 Bearer 密钥鉴权</label>
+                  <label>本地网关密钥<input type="text" id="gwLocalKeyInput" /></label>
+                  <label class="chk-plain"><input type="checkbox" id="gwLogReqsInput" /> 记录转发与自动切号日志</label>
+                </div>
+              </div>
+              <div class="frosted-card">
+                <div class="card-head-sm"><span>客户端零重启接入命令</span></div>
+                <pre class="code-box" id="gwCodeSnippet"></pre>
+              </div>
+            </div>
+
+            <div class="frosted-card">
+              <div class="card-head-sm">
+                <span>转发与自动切号日志</span>
+                <div class="row-gap">
+                  <button class="pill-btn" id="btnRefreshLogs">刷新</button>
+                  <button class="pill-btn danger-pill" id="btnClearLogs">清空</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="clean-table">
+                  <thead><tr><th>时间</th><th>平台</th><th>服务账号</th><th>模型</th><th>状态</th><th>耗时</th><th>Tokens</th></tr></thead>
+                  <tbody id="gatewayLogsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab: 本机雷达 -->
+          <div class="subtab-panel" id="subtab-radar">
+            <div class="frosted-strip toolbar-strip">
+              <div class="toolbar-left">
+                <div class="search-box"><input type="text" id="radarSearch" placeholder="筛选本机 AI 工具..." /></div>
+                <label class="chk-plain"><input type="checkbox" id="radarOnlyInstalled" /> 仅已安装</label>
+              </div>
+              <div class="toolbar-right">
+                <span class="muted-small" id="radarDiskSummary">扫描中...</span>
+                <button class="btn-blue btn-sm" id="btnRescanRadar">重新扫描</button>
+              </div>
+            </div>
+            <div class="radar-grid" id="radarGrid"></div>
+          </div>
+
+          <!-- Subtab: 备份与设置 -->
+          <div class="subtab-panel" id="subtab-settings">
+            <div class="two-col">
+              <div class="frosted-card">
+                <div class="card-head-sm"><span>外观与安全封装目录</span><button class="btn-blue btn-sm" id="btnSaveBrand">保存</button></div>
+                <div class="form-stack">
+                  <label>应用名称<input type="text" id="setBrandName" /></label>
+                  <label>左上角徽标文字<input type="text" id="setBrandBadge" maxlength="4" /></label>
+                  <label>额度预警阈值（已用 %）<input type="number" id="setAlertPct" min="10" max="99" /></label>
+                  <label>左上角米塔形象（4K 官方换装 / 右键头像也可切换）
+                    <select id="setMitaSkin">
+                      <option value="chibi">袖珍米塔（默认）</option>
+                      <option value="classic">经典原版米塔</option>
+                      <option value="sailor-blue">蓝白水手服米塔</option>
+                      <option value="sailor-dark">黑红水手服米塔</option>
+                      <option value="santa">圣诞限定米塔</option>
+                      <option value="vampire">吸血鬼米塔（深色模式自动启用）</option>
+                    </select>
+                  </label>
+                  <label class="chk-plain"><input type="checkbox" id="setCrazyEggEnabled" checked /> 启用左上角米塔 3 连点剧情彩蛋（含打响指动画与极轻音效）</label>
+                  <div class="muted-small">账号封装根目录：<code id="accountsRootHint"></code></div>
+                  <div class="row-gap">
+                    <button class="pill-btn" id="btnOpenAccountsRoot">打开账号封装目录</button>
+                    <button class="pill-btn" id="btnOpenBackupsDir">打开 CLI 备份目录</button>
+                  </div>
+                </div>
+              </div>
+              <div class="frosted-card">
+                <div class="card-head-sm">
+                  <span>定时巡检与窗口重置</span>
+                  <div class="row-gap">
+                    <button class="pill-btn" id="btnRunSchedNow">立即巡检</button>
+                    <button class="btn-blue btn-sm" id="btnSaveSched">保存</button>
+                  </div>
+                </div>
+                <div class="form-stack">
+                  <label class="chk-plain"><input type="checkbox" id="setSchedEnabled" /> 开启定时巡检</label>
+                  <label>间隔（分钟）<input type="number" id="setSchedInterval" min="1" max="1440" /></label>
+                  <label class="chk-plain"><input type="checkbox" id="setSchedPing" /> 探测各平台当前生效账号连通性</label>
+                  <label class="chk-plain"><input type="checkbox" id="setSchedReset" /> 自动归零已到期重置窗口</label>
+                  <div class="muted-small" id="schedStatusNote">尚未运行</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="frosted-card">
+              <div class="card-head-sm">
+                <span>更新服务与远程公告配置（已接入米塔公告管理台双源规范）</span>
+                <div class="row-gap">
+                  <span class="title-chip">零攻击性只读检测 · 升级自动保留 data/</span>
+                  <button class="pill-btn" id="btnSetViewAnn">查看公告</button>
+                  <button class="pill-btn accent-pill" id="btnSetCheckUpdate">立即检查更新</button>
+                  <button class="btn-blue btn-sm" id="btnSaveUpdateCfg">保存配置</button>
+                </div>
+              </div>
+              <div class="form-stack">
+                <div class="cp-enc-line">
+                  <span class="cp-enc-left" id="updateStatusLine">当前版本 v3.2.0 · 正在初始化更新状态...</span>
+                  <span class="muted-small" id="updateMirrorsHint">双源：GitHub Raw + jsDelivr</span>
+                </div>
+                <div class="form-row-2">
+                  <label>GitHub 仓库（owner/repo）<input type="text" id="setUpdRepo" placeholder="kokilathotamahadeva-tech/mitaaita" /></label>
+                  <label>分支（Branch）<input type="text" id="setUpdBranch" placeholder="main" /></label>
+                </div>
+                <div class="form-row-2">
+                  <label>更新清单路径<input type="text" id="setUpdManifest" placeholder="cockpit-update.json" /></label>
+                  <label>远程公告路径（兼容公告工作室）<input type="text" id="setUpdAnnFile" placeholder="cockpit-announcement.json" /></label>
+                </div>
+                <div class="form-row-2">
+                  <label>自定义 HTTPS 更新源（可选，优先于双源）<input type="text" id="setUpdCustomUrl" placeholder="留空默认走 GitHub Raw + jsDelivr" /></label>
+                  <label>自定义 HTTPS 公告源（可选）<input type="text" id="setUpdCustomAnnUrl" placeholder="留空默认走 GitHub Raw + jsDelivr" /></label>
+                </div>
+                <div class="row-gap" style="justify-content:space-between">
+                  <label class="chk-plain"><input type="checkbox" id="setUpdAutoCheck" /> 启动时静默检查更新与远程公告（3.5s 超时，离线自动降级缓存）</label>
+                  <span class="muted-small">打包发版命令：<code>npm run build:release</code>（自动算 SHA-256 并生成清单）</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="frosted-card">
+              <div class="card-head-sm">
+                <span>脱敏元数据快照备份</span>
+                <div class="row-gap">
+                  <a class="pill-btn" href="/api/export-config" download>导出脱敏 JSON</a>
+                  <button class="btn-blue btn-sm" id="btnCreateSnapshot">立即打快照</button>
+                </div>
+              </div>
+              <div class="row-gap" style="margin-bottom:10px">
+                <input type="text" id="snapLabelInput" placeholder="输入快照备注..." style="max-width:340px" />
+                <span class="muted-small">脱敏快照仅含结构元数据；如需含凭据迁移，请使用口令加密的 <code>.mita-vault</code> 导出包。</span>
+              </div>
+              <div id="snapshotsList" class="history-stack"></div>
+            </div>
+          </div>
+
+          <!-- Subtab: REA 档案 -->
+          <div class="subtab-panel" id="subtab-rea">
+            <div class="frosted-card">
+              <div class="card-head-sm">
+                <span>Cockpit Tools — REA 静态逆向拆解档案</span>
+                <div class="row-gap">
+                  <button class="pill-btn" id="btnOpenReaFolder">打开报告目录</button>
+                  <button class="btn-blue btn-sm" id="btnReloadRea">重新读取</button>
+                </div>
+              </div>
+              <pre class="md-box" id="reaReportContent">加载中...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Universal Modal -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal-card" id="modalCard">
+      <div class="modal-head">
+        <h3 id="modalTitle">操作</h3>
+        <button class="icon-sq" id="btnCloseModal"></button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot"></div>
+    </div>
+  </div>
+
+  <!-- Rich Welcome Announcement Modal (1:1 Visual Parity with 米塔检测 & 米塔公告管理台.exe) -->
+  <div class="modal-backdrop hidden" id="welcomeAnnBackdrop">
+    <div class="welcome-ann-card" role="dialog" aria-modal="true" aria-label="米塔驾驶舱公告">
+      <div class="welcome-ann-hero">
+        <div style="min-width:0;flex:1">
+          <div class="row-gap" style="gap:8px">
+            <span class="welcome-ver-chip" id="waBadge">米塔驾驶舱 · 官方公告</span>
+            <span class="wa-meta-txt" id="waUpdatedAt"></span>
+            <span class="wa-meta-txt" id="waPrivacyTag"></span>
+          </div>
+          <h2 class="wa-title" id="waTitle">欢迎使用「米塔驾驶舱」</h2>
+          <div class="wa-subtitle" id="waSubtitle"></div>
+        </div>
+        <button class="wa-close-x" id="btnWaCloseX" type="button" title="关闭">✕</button>
+      </div>
+      <div class="welcome-ann-body">
+        <div id="waDynamicBody" class="form-stack"></div>
+        <div class="welcome-ann-footer">
+          <span class="muted-small" id="waFooterNote"></span>
+          <div class="row-gap">
+            <button class="pill-btn" id="btnWaRefresh" type="button">刷新云端公告</button>
+            <button class="btn-blue" id="btnWaConfirm" type="button">我知道了，开始使用米塔驾驶舱</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script src="/icons.js"></script>
+  <script src="/app.js"></script>
+  <script src="/crazy-mita.js"></script>
+</body>
+</html>
