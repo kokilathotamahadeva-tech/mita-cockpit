@@ -12,6 +12,7 @@
     selectedIds: new Set(),
     boot: null,
     reaLoaded: false,
+    autoRefreshedOnce: false,
     loginPollTimer: null,
     activeLoginSessionId: null
   };
@@ -34,15 +35,35 @@
   }
   function fmtCountdown(iso) {
     if (!iso) return '未设置';
-    const diff = new Date(iso).getTime() - Date.now();
-    if (diff <= 0) return '已到重置点';
+    const targetMs = new Date(iso).getTime();
+    if (!Number.isFinite(targetMs)) return '未设置';
+    const diff = targetMs - Date.now();
+    const dObj = new Date(targetMs);
+    const p = n => String(n).padStart(2, '0');
+    const hhmm = `${p(dObj.getHours())}:${p(dObj.getMinutes())}`;
+    const md = `${p(dObj.getMonth() + 1)}/${p(dObj.getDate())}`;
+    if (diff <= 0) return `已过重置点 (${md} ${hhmm}) · 点刷新`;
     const sec = Math.floor(diff / 1000);
     const d = Math.floor(sec / 86400);
     const h = Math.floor((sec % 86400) / 3600);
     const m = Math.floor((sec % 3600) / 60);
-    if (d > 0) return `${d}d ${h}h ${m}m`;
-    if (h > 0) return `${h}h ${m}m`;
-    return `${m}m ${sec % 60}s`;
+    if (d > 0) return `${d}天 ${h}小时后重置 (${md} ${hhmm})`;
+    if (h > 0) return `${h}小时 ${m}分钟后重置 (${hhmm})`;
+    return `${m}分 ${sec % 60}秒后重置 (${hhmm})`;
+  }
+  function isResetExpired(iso) {
+    if (!iso) return false;
+    const t = new Date(iso).getTime();
+    return Number.isFinite(t) && t <= Date.now();
+  }
+  function fmtWindowLabel(sec, fallback) {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    if (n === 18000) return '5h';
+    if (n === 604800) return 'Weekly';
+    if (n >= 86400) return `${Math.round(n / 86400)}d`;
+    if (n >= 3600) return `${Math.round(n / 3600)}h`;
+    return `${Math.round(n / 60)}m`;
   }
   function maskText(txt) {
     if (!S.privacyMode || !txt) return txt;
@@ -281,7 +302,12 @@
       const renderMiniSlot = (acc, isRec) => {
         if (!acc) return `<div class="compare-slot empty-slot">${isRec ? '暂无更好推荐（可点击下方添加备用号）' : '无账号'}</div>`;
         const pCls = acc.planTag === 'PRO' ? 'pro' : acc.planTag === 'API' ? 'api' : '';
-        const hasRealQ = typeof acc.primaryRemainingPct === 'number' || typeof acc.secondaryRemainingPct === 'number';
+        const hasRealQ = (typeof acc.primaryRemainingPct === 'number' || typeof acc.secondaryRemainingPct === 'number') && acc.quotaSource !== 'local_session';
+        const pLabel = fmtWindowLabel(acc.primaryWindowSeconds, '5h');
+        const sLabel = fmtWindowLabel(acc.secondaryWindowSeconds, 'Weekly');
+        const staleWarn = acc.quotaSource === 'local_session'
+          ? '检测到旧版会话缓存，请点击右上角「刷新」拉取官方实时额度'
+          : (acc.quotaStale && acc.quotaError) ? `上次实时数据可能过期 · ${acc.quotaError}` : '';
         return `
           <div class="compare-slot">
             <div class="compare-slot-top">
@@ -291,26 +317,27 @@
             ${hasRealQ ? `
               ${typeof acc.primaryRemainingPct === 'number' ? `
                 <div class="q-col">
-                  <div class="q-head"><span>5h</span><span class="q-pct ${remCls(acc.primaryRemainingPct)}">${acc.primaryRemainingPct}%</span></div>
+                  <div class="q-head"><span>${esc(pLabel)} 剩余</span><span class="q-pct ${remCls(acc.primaryRemainingPct)}">${acc.primaryRemainingPct}%</span></div>
                   <div class="q-track"><div class="q-fill ${remCls(acc.primaryRemainingPct)}" style="width:${acc.primaryRemainingPct}%"></div></div>
-                  <div class="q-cd" data-cd="${esc(acc.primaryResetAt || '')}">${acc.primaryResetAt ? fmtCountdown(acc.primaryResetAt) : ''}</div>
+                  <div class="q-cd ${isResetExpired(acc.primaryResetAt) ? 'expired' : ''}" data-cd="${esc(acc.primaryResetAt || '')}">${acc.primaryResetAt ? fmtCountdown(acc.primaryResetAt) : ''}</div>
                 </div>` : ''}
               ${typeof acc.secondaryRemainingPct === 'number' ? `
                 <div class="q-col">
-                  <div class="q-head"><span>Weekly</span><span class="q-pct ${remCls(acc.secondaryRemainingPct)}">${acc.secondaryRemainingPct}%</span></div>
+                  <div class="q-head"><span>${esc(sLabel)} 剩余</span><span class="q-pct ${remCls(acc.secondaryRemainingPct)}">${acc.secondaryRemainingPct}%</span></div>
                   <div class="q-track"><div class="q-fill ${remCls(acc.secondaryRemainingPct)}" style="width:${acc.secondaryRemainingPct}%"></div></div>
-                  <div class="q-cd" data-cd="${esc(acc.secondaryResetAt || '')}">${acc.secondaryResetAt ? fmtCountdown(acc.secondaryResetAt) : ''}</div>
+                  <div class="q-cd ${isResetExpired(acc.secondaryResetAt) ? 'expired' : ''}" data-cd="${esc(acc.secondaryResetAt || '')}">${acc.secondaryResetAt ? fmtCountdown(acc.secondaryResetAt) : ''}</div>
                 </div>` : ''}
+              ${staleWarn ? `<div class="q-warn-banner">${esc(staleWarn)}</div>` : ''}
             ` : `
               <div class="q-unknown-row">
-                <span>${acc.quotaError ? esc(acc.quotaError) : acc.gatewayRequests > 0 ? `网关实测：${acc.gatewayRequests} 次 / ${fmtNum(acc.gatewayTokensUsed)} Tokens` : '尚未拉取真实额度（点右下角 ↻ 刷新）'}</span>
+                <span>${staleWarn ? esc(staleWarn) : acc.quotaError ? esc(acc.quotaError) : acc.gatewayRequests > 0 ? `网关实测：${acc.gatewayRequests} 次 / ${fmtNum(acc.gatewayTokensUsed)} Tokens` : '尚未拉取官方实时额度（点右下角 ↻ 刷新）'}</span>
               </div>
             `}
             <div class="compare-slot-foot">
-              <span class="muted-small">${esc(acc.modelName)}</span>
+              <span class="muted-small">${esc(acc.quotaSource === 'live_api' && !acc.quotaStale ? `官方实时 · ${acc.modelName}` : acc.modelName)}</span>
               <div class="mini-ico-row">
                 <button class="mini-ico-btn act-play" data-switch="${esc(acc.id)}" title="${isRec ? '一键切换为此推荐账号' : '重新同步当前账号'}">${ui('play', 'svg-ico-sm')}</button>
-                <button class="mini-ico-btn" data-ping="${esc(acc.id)}" title="刷新真实额度与连通性">${ui('refresh', 'svg-ico-sm')}</button>
+                <button class="mini-ico-btn" data-ping="${esc(acc.id)}" title="刷新官方实时额度与连通性">${ui('refresh', 'svg-ico-sm')}</button>
                 <button class="mini-ico-btn" data-editacc="${esc(acc.id)}" title="编辑账号">${ui('tag', 'svg-ico-sm')}</button>
               </div>
             </div>
@@ -472,20 +499,33 @@
 
   function buildAccountCard(a) {
     const pDef = S.boot.platforms.find(p => p.id === a.modelGroup) || S.boot.platforms[0];
-    const hasPrimary = typeof a.primaryRemainingPct === 'number';
-    const hasSecondary = typeof a.secondaryRemainingPct === 'number';
+    const isLegacyLocal = a.quotaSource === 'local_session';
+    const hasPrimary = !isLegacyLocal && typeof a.primaryRemainingPct === 'number';
+    const hasSecondary = !isLegacyLocal && typeof a.secondaryRemainingPct === 'number';
     const hasRealQuota = hasPrimary || hasSecondary;
     const planCls = a.planTag === 'PRO' ? 'pro' : a.planTag === 'API' ? 'api' : '';
     const checked = S.selectedIds.has(a.id) ? 'checked' : '';
+    const pLabel = fmtWindowLabel(a.primaryWindowSeconds, '5h');
+    const sLabel = fmtWindowLabel(a.secondaryWindowSeconds, 'Weekly');
     const sourceBadge = a.quotaSource === 'live_api'
-      ? '官方实时'
-      : a.quotaSource === 'local_session'
-        ? '本机 Codex 会话实测'
+      ? (a.quotaStale ? '官方实时（上次快照）' : '官方实时')
+      : isLegacyLocal
+        ? '旧版缓存（待刷新）'
         : a.quotaSource === 'ratelimit_header'
           ? '响应头实测'
           : a.gatewayRequests > 0
             ? `网关实测 ${a.gatewayRequests} 次 / ${fmtNum(a.gatewayTokensUsed)} tok`
             : '尚未获取真实额度';
+
+    const extraLimitsHtml = Array.isArray(a.additionalLimits) && a.additionalLimits.length > 0
+      ? a.additionalLimits.map(ex => `
+          <div class="q-col" style="margin-top:6px">
+            <div class="q-head"><span>${esc(ex.name)}</span><span class="q-pct ${remCls(ex.remainingPct)}">${ex.remainingPct}%</span></div>
+            <div class="q-track"><div class="q-fill ${remCls(ex.remainingPct)}" style="width:${ex.remainingPct}%"></div></div>
+            ${ex.resetAt ? `<div class="q-cd ${isResetExpired(ex.resetAt) ? 'expired' : ''}" data-cd="${esc(ex.resetAt)}">${fmtCountdown(ex.resetAt)}</div>` : ''}
+          </div>
+        `).join('')
+      : '';
 
     const quotaSectionHtml = hasRealQuota ? `
       <div class="model-quota-line">
@@ -494,23 +534,27 @@
           <span>${esc(pDef.name)}</span>
         </div>
         <div class="mq-bars">
+          ${hasPrimary ? `
           <div class="q-col">
-            <div class="q-head"><span>5h</span><span class="q-pct ${remCls(a.primaryRemainingPct)}">${hasPrimary ? a.primaryRemainingPct + '%' : '--'}</span></div>
-            <div class="q-track"><div class="q-fill ${remCls(a.primaryRemainingPct)}" style="width:${hasPrimary ? a.primaryRemainingPct : 0}%"></div></div>
-            <div class="q-cd" data-cd="${esc(a.primaryResetAt || '')}">${a.primaryResetAt ? fmtCountdown(a.primaryResetAt) : '无重置时间'}</div>
-          </div>
+            <div class="q-head"><span>${esc(pLabel)}</span><span class="q-pct ${remCls(a.primaryRemainingPct)}">${a.primaryRemainingPct}%</span></div>
+            <div class="q-track"><div class="q-fill ${remCls(a.primaryRemainingPct)}" style="width:${a.primaryRemainingPct}%"></div></div>
+            <div class="q-cd ${isResetExpired(a.primaryResetAt) ? 'expired' : ''}" data-cd="${esc(a.primaryResetAt || '')}">${a.primaryResetAt ? fmtCountdown(a.primaryResetAt) : '无重置时间'}</div>
+          </div>` : ''}
+          ${hasSecondary ? `
           <div class="q-col">
-            <div class="q-head"><span>Weekly</span><span class="q-pct ${remCls(a.secondaryRemainingPct)}">${hasSecondary ? a.secondaryRemainingPct + '%' : '--'}</span></div>
-            <div class="q-track"><div class="q-fill ${remCls(a.secondaryRemainingPct)}" style="width:${hasSecondary ? a.secondaryRemainingPct : 0}%"></div></div>
-            <div class="q-cd" data-cd="${esc(a.secondaryResetAt || '')}">${a.secondaryResetAt ? fmtCountdown(a.secondaryResetAt) : '无重置时间'}</div>
-          </div>
+            <div class="q-head"><span>${esc(sLabel)}</span><span class="q-pct ${remCls(a.secondaryRemainingPct)}">${a.secondaryRemainingPct}%</span></div>
+            <div class="q-track"><div class="q-fill ${remCls(a.secondaryRemainingPct)}" style="width:${a.secondaryRemainingPct}%"></div></div>
+            <div class="q-cd ${isResetExpired(a.secondaryResetAt) ? 'expired' : ''}" data-cd="${esc(a.secondaryResetAt || '')}">${a.secondaryResetAt ? fmtCountdown(a.secondaryResetAt) : '无重置时间'}</div>
+          </div>` : ''}
         </div>
       </div>
+      ${extraLimitsHtml}
+      ${a.quotaStale && a.quotaError ? `<div class="q-warn-banner">上次实时数据可能已过期 · ${esc(a.quotaError)}</div>` : ''}
     ` : `
       <div class="q-unknown-row">
         <span style="display:inline-flex;align-items:center;gap:7px">
           ${brand(a.modelGroup, 18)}
-          <span>${a.quotaError ? esc(a.quotaError) : a.accountType === 'ide_profile' ? 'IDE 官方隔离档案（无订阅额度接口）' : a.gatewayRequests > 0 ? `本地网关实测：${a.gatewayRequests} 次转发 / ${fmtNum(a.gatewayTokensUsed)} Tokens` : '尚未查询真实额度 — 点击下方 ↻ 刷新获取'}</span>
+          <span>${isLegacyLocal ? '检测到旧版会话缓存，请点下方 ↻ 获取官方实时额度' : a.quotaError ? esc(a.quotaError) : a.accountType === 'ide_profile' ? 'IDE 官方隔离档案（无订阅额度接口）' : a.gatewayRequests > 0 ? `本地网关实测：${a.gatewayRequests} 次转发 / ${fmtNum(a.gatewayTokensUsed)} Tokens` : '尚未查询官方实时额度 — 点击下方 ↻ 刷新获取'}</span>
         </span>
       </div>
     `;
@@ -600,7 +644,7 @@
           <ul class="plat-guide-list">
             <li>${esc(guideText)}</li>
             <li>账号存在判断逻辑：<strong>仅以你手动导入并保存在 <code>data/accounts/</code> 的真实加密档案为准</strong>，绝不自动伪造不存在的账号或虚拟百分比。</li>
-            <li>真实额度来源：Codex OAuth 账号通过你的授权 Token 实时查询（离线时兜底只读官方 <code>~/.codex/sessions</code> 实测记录）；API Key 账号通过本地网关转发记录真实 Token 消耗。</li>
+            <li>真实额度来源：Codex OAuth 账号通过你的授权 Token 经系统代理/自定义代理直查官方实时接口（过期自动 OAuth 续签），绝不跨账号读取本地会话日志；API Key 账号通过本地网关记录真实 Token 消耗。</li>
           </ul>
         </div>
         <div class="empty-state-card">
@@ -1299,13 +1343,25 @@ mita-cockpit next claude`;
     $('schedStatusNote').textContent = `上次运行：${settings.scheduler.lastRunAt ? fmtShortTime(settings.scheduler.lastRunAt) : '尚未运行'} · ${settings.scheduler.lastSummary || ''}`;
 
     const u = settings.update || {};
-    $('setUpdRepo').value = u.repo || 'kokilathotamahadeva-tech/mitaaita';
+    $('setUpdRepo').value = u.repo || 'kokilathotamahadeva-tech/mita-cockpit';
     $('setUpdBranch').value = u.branch || 'main';
     $('setUpdManifest').value = u.manifestFile || 'cockpit-update.json';
     $('setUpdAnnFile').value = u.announcementFile || 'cockpit-announcement.json';
     $('setUpdCustomUrl').value = u.customManifestUrl || '';
     $('setUpdCustomAnnUrl').value = u.customAnnouncementUrl || '';
     $('setUpdAutoCheck').checked = u.autoCheckOnStart !== false;
+
+    const net = settings.network || { proxyMode: 'auto', proxyUrl: '' };
+    const ns = S.boot.networkStatus || {};
+    if ($('setNetProxyMode')) $('setNetProxyMode').value = net.proxyMode || 'auto';
+    if ($('setNetProxyUrl')) $('setNetProxyUrl').value = net.proxyUrl || '';
+    if ($('netProxyStatusLine')) {
+      const eff = ns.effectiveProxy || {};
+      const osP = ns.osSystemProxy || {};
+      $('netProxyStatusLine').textContent = eff.url
+        ? `当前生效代理：${eff.url}（来源：${eff.source === 'custom' ? '自定义' : eff.source === 'env' ? '环境变量' : '系统代理'}）`
+        : `当前为直连模式（系统代理检测：${osP.url || '未开启'}）`;
+    }
     if (updateStatus) {
       $('updateStatusLine').textContent = updateStatus.hasUpdate
         ? `发现新版本 v${updateStatus.latestVersion}（当前 v${appVersion || updateStatus.currentVersion}）`
@@ -1427,10 +1483,30 @@ mita-cockpit next claude`;
 
     const refGroup = e.target.closest('[data-refresh-group]');
     if (refGroup) {
-      toast('正在刷新该平台真实额度...', 'info');
-      await api('/api/accounts/refresh-group', { method: 'POST', body: { modelGroup: refGroup.dataset.refreshGroup } });
-      await refreshBootstrap(true);
-      return toast('已刷新真实额度与状态', 'ok');
+      if (refGroup.disabled) return;
+      refGroup.disabled = true;
+      const origHtml = refGroup.innerHTML;
+      refGroup.textContent = '刷新中...';
+      try {
+        toast('正在向官方接口刷新真实额度...', 'info');
+        const r = await api('/api/accounts/refresh-group', { method: 'POST', body: { modelGroup: refGroup.dataset.refreshGroup } });
+        await refreshBootstrap(true);
+        if (r.failCount > 0 && r.okCount === 0) {
+          toast(`刷新失败：${r.firstError || '未能获取官方实时额度'}`, 'err');
+        } else if (r.failCount > 0) {
+          toast(`部分刷新成功（${r.okCount} 成功 / ${r.failCount} 失败：${r.firstError}）`, 'err');
+        } else if (r.count === 0) {
+          toast('该平台暂无已导入账号', 'info');
+        } else {
+          toast(`已同步 ${r.okCount} 个账号的官方实时额度`, 'ok');
+        }
+      } catch (err) {
+        toast('刷新失败：' + err.message, 'err');
+      } finally {
+        refGroup.disabled = false;
+        refGroup.innerHTML = origHtml;
+      }
+      return;
     }
 
     const qImp = e.target.closest('[data-quick-import]');
@@ -1537,21 +1613,23 @@ mita-cockpit next claude`;
 
     const pingBtn = e.target.closest('[data-ping]');
     if (pingBtn) {
+      if (pingBtn.disabled) return;
+      pingBtn.disabled = true;
       try {
-        toast('正在查询真实额度与连通状态...', 'info');
+        toast('正在向官方接口查询真实额度...', 'info');
         const r = await api(`/api/accounts/${encodeURIComponent(pingBtn.dataset.ping)}/refresh`, { method: 'POST' });
         await refreshBootstrap(true);
         if (r.result.ok) {
+          const proxyTag = r.result.usedProxy && r.result.usedProxy !== 'direct' ? ` · 经代理` : '';
           const msg = r.result.source === 'live_api'
-            ? `已同步官方实时额度 (5h: ${r.result.primary?.remainingPct ?? '--'}% / 周: ${r.result.secondary?.remainingPct ?? '--'}%)`
-            : r.result.source === 'local_session'
-              ? `已读取本机 Codex 实测额度 (5h: ${r.result.primary?.remainingPct ?? '--'}% / 周: ${r.result.secondary?.remainingPct ?? '--'}%)`
-              : `连通正常 (${r.result.latencyMs ?? 0}ms)`;
+            ? `已同步官方实时额度 (5h: ${r.result.primary?.remainingPct ?? '--'}% / 周: ${r.result.secondary?.remainingPct ?? '--'}% · ${r.result.latencyMs ?? 0}ms${proxyTag})`
+            : `连通正常 (${r.result.latencyMs ?? 0}ms)`;
           toast(msg, 'ok');
         } else {
-          toast(`未能获取实时额度：${r.result.error || r.result.status}`, 'err');
+          toast(`未能获取官方实时额度：${r.result.error || r.result.status}`, 'err');
         }
       } catch (err) { toast(err.message, 'err'); }
+      finally { pingBtn.disabled = false; }
       return;
     }
 
@@ -1635,6 +1713,33 @@ mita-cockpit next claude`;
       toast('更新源与远程公告配置已保存', 'ok');
     } catch (err) { toast(err.message, 'err'); }
   };
+  if ($('btnSaveNetProxy')) {
+    $('btnSaveNetProxy').onclick = async () => {
+      try {
+        await api('/api/settings/network', {
+          method: 'PUT',
+          body: { proxyMode: $('setNetProxyMode').value, proxyUrl: $('setNetProxyUrl').value }
+        });
+        await refreshBootstrap(true);
+        toast('网络代理配置已保存', 'ok');
+      } catch (err) { toast(err.message, 'err'); }
+    };
+  }
+  if ($('btnTestNetProxy')) {
+    $('btnTestNetProxy').onclick = async () => {
+      const btn = $('btnTestNetProxy');
+      btn.disabled = true;
+      btn.textContent = '测试中...';
+      try {
+        const r = await api('/api/network/test', {
+          method: 'POST',
+          body: { proxyMode: $('setNetProxyMode').value, proxyUrl: $('setNetProxyUrl').value }
+        });
+        toast(r.result.message, r.result.ok ? 'ok' : 'err');
+      } catch (err) { toast(err.message, 'err'); }
+      finally { btn.disabled = false; btn.textContent = '测试 chatgpt.com 连通性'; }
+    };
+  }
   $('btnDashHelp').onclick = () => openModal('米塔驾驶舱 v3.0 安全封装说明', `
     <div class="form-stack">
       <div><strong>1. 以账号为单位独立封装：</strong>每个账号独占 <code>data/accounts/&lt;id&gt;/</code> 目录，分离存储公开元数据 <code>account.json</code> 与加密凭据 <code>vault.enc</code>。</div>
@@ -1727,11 +1832,38 @@ mita-cockpit next claude`;
   $('modalBackdrop').onclick = e => { if (e.target === $('modalBackdrop')) closeModal(); };
 
   setInterval(() => {
-    document.querySelectorAll('[data-cd]').forEach(el => { if (el.dataset.cd) el.textContent = fmtCountdown(el.dataset.cd); });
+    document.querySelectorAll('[data-cd]').forEach(el => {
+      if (!el.dataset.cd) return;
+      el.textContent = fmtCountdown(el.dataset.cd);
+      el.classList.toggle('expired', isResetExpired(el.dataset.cd));
+    });
   }, 1000);
+
+  async function autoRefreshStaleCodexOnLoad() {
+    if (S.autoRefreshedOnce || !S.boot?.accounts?.length) return;
+    S.autoRefreshedOnce = true;
+    const now = Date.now();
+    const staleCodex = S.boot.accounts.filter(a => {
+      if (a.accountType !== 'cli_codex' || !a.hasCodexSnapshot) return false;
+      if (a.quotaSource === 'local_session' || a.quotaSource === 'unfetched') return true;
+      if (isResetExpired(a.primaryResetAt) || isResetExpired(a.secondaryResetAt)) return true;
+      if (!a.quotaUpdatedAt || (now - Date.parse(a.quotaUpdatedAt)) > 5 * 60 * 1000) return true;
+      return false;
+    });
+    if (staleCodex.length === 0) return;
+    let changed = false;
+    for (const acc of staleCodex.slice(0, 4)) {
+      try {
+        await api(`/api/accounts/${encodeURIComponent(acc.id)}/refresh`, { method: 'POST' });
+        changed = true;
+      } catch {}
+    }
+    if (changed) await refreshBootstrap(true);
+  }
 
   hydrateStaticIcons();
   refreshBootstrap(true).then(() => {
+    autoRefreshStaleCodexOnLoad().catch(() => {});
     if (!sessionStorage.getItem('mita_cockpit_ann_shown') && S.boot?.announcement?.data) {
       sessionStorage.setItem('mita_cockpit_ann_shown', '1');
       openAnnouncementModal(true);

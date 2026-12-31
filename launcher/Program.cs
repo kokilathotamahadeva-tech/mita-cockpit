@@ -17,8 +17,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("米塔驾驶舱")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Mita Cockpit (MIT License)")]
 [assembly: AssemblyConfiguration("Release")]
-[assembly: AssemblyVersion("3.2.0.0")]
-[assembly: AssemblyFileVersion("3.2.0.0")]
+[assembly: AssemblyVersion("3.2.1.0")]
+[assembly: AssemblyFileVersion("3.2.1.0")]
 
 namespace MitaCockpitApp
 {
@@ -101,6 +101,7 @@ namespace MitaCockpitApp
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/health");
+                req.Proxy = null;
                 req.Method = "GET";
                 req.Timeout = 1000;
                 req.ReadWriteTimeout = 1000;
@@ -115,6 +116,7 @@ namespace MitaCockpitApp
         internal static string HttpRequest(string url, string method, string jsonBody)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Proxy = null;
             req.Method = method;
             req.Timeout = 2500;
             req.ReadWriteTimeout = 2500;
@@ -134,6 +136,36 @@ namespace MitaCockpitApp
             {
                 return sr.ReadToEnd();
             }
+        }
+
+        internal static string DetectSystemProxy(string targetUrl)
+        {
+            try
+            {
+                IWebProxy sysProxy = WebRequest.GetSystemWebProxy();
+                if (sysProxy == null) return "";
+                Uri target = new Uri(targetUrl);
+                if (sysProxy.IsBypassed(target)) return "";
+                Uri proxyUri = sysProxy.GetProxy(target);
+                if (proxyUri == null || proxyUri.Equals(target)) return "";
+                return proxyUri.ToString().TrimEnd('/');
+            }
+            catch { return ""; }
+        }
+
+        internal static string WriteSystemProxyFile(string appRoot, string lastKnown)
+        {
+            string current = DetectSystemProxy("https://chatgpt.com/backend-api/wham/usage");
+            if (current == lastKnown) return lastKnown;
+            try
+            {
+                string dataDir = Path.Combine(appRoot, "data");
+                Directory.CreateDirectory(dataDir);
+                string filePath = Path.Combine(dataDir, ".system-proxy.txt");
+                File.WriteAllText(filePath, current, new UTF8Encoding(false));
+            }
+            catch { }
+            return current;
         }
 
         internal static string FindNodeExe(string appRoot)
@@ -204,6 +236,8 @@ namespace MitaCockpitApp
         private int _port = 18950;
         private NotifyIcon _trayIcon;
         private ToolStripMenuItem _quickSwitchMenu;
+        private System.Windows.Forms.Timer _proxySyncTimer;
+        private string _lastSystemProxy = null;
         private bool _exiting = false;
 
         public CockpitTrayContext(string appRoot) { _appRoot = appRoot; }
@@ -232,6 +266,14 @@ namespace MitaCockpitApp
             _trayIcon.ContextMenuStrip = menu;
             _trayIcon.Visible = true;
             _trayIcon.DoubleClick += (s, e) => OpenWindow(false);
+
+            _proxySyncTimer = new System.Windows.Forms.Timer();
+            _proxySyncTimer.Interval = 15000;
+            _proxySyncTimer.Tick += (s, e) =>
+            {
+                _lastSystemProxy = Program.WriteSystemProxyFile(_appRoot, _lastSystemProxy);
+            };
+            _proxySyncTimer.Start();
 
             OpenWindow(false);
             return true;
@@ -324,6 +366,7 @@ namespace MitaCockpitApp
 
             string dataDir = Path.Combine(_appRoot, "data");
             Directory.CreateDirectory(dataDir);
+            _lastSystemProxy = Program.WriteSystemProxyFile(_appRoot, null);
             string portFile = Path.Combine(dataDir, "active-port.txt");
             try { if (File.Exists(portFile)) File.Delete(portFile); } catch { }
 
@@ -335,6 +378,10 @@ namespace MitaCockpitApp
             psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
+            if (!string.IsNullOrEmpty(_lastSystemProxy))
+            {
+                psi.EnvironmentVariables["MITA_SYSTEM_PROXY"] = _lastSystemProxy;
+            }
 
             _nodeProcess = new Process();
             _nodeProcess.StartInfo = psi;
@@ -411,6 +458,7 @@ namespace MitaCockpitApp
         {
             if (_exiting) return;
             _exiting = true;
+            if (_proxySyncTimer != null) { _proxySyncTimer.Stop(); _proxySyncTimer.Dispose(); _proxySyncTimer = null; }
             if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
             StopServerCleanly();
             ExitThread();
@@ -420,6 +468,7 @@ namespace MitaCockpitApp
         {
             if (disposing)
             {
+                if (_proxySyncTimer != null) { _proxySyncTimer.Stop(); _proxySyncTimer.Dispose(); _proxySyncTimer = null; }
                 StopServerCleanly();
                 if (_trayIcon != null) { _trayIcon.Visible = false; _trayIcon.Dispose(); }
             }

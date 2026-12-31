@@ -470,6 +470,12 @@ code {
 .q-fill.mid { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
 .q-fill.low { background: linear-gradient(90deg, #ef4444, #f87171); }
 .q-cd { font-size: 11px; color: var(--text-muted); }
+.q-cd.expired { color: #d97706; font-weight: 600; }
+.q-warn-banner {
+  margin-top: 7px; padding: 6px 9px; border-radius: 8px; font-size: 11.5px; line-height: 1.45;
+  background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #b45309;
+}
+[data-theme="dark"] .q-warn-banner { color: #fbbf24; background: rgba(245, 158, 11, 0.15); }
 
 /* Mint Status Row & Encapsulation Info */
 .cp-enc-line {

@@ -126,6 +126,10 @@ export function createDefaultSettings() {
       customAnnouncementUrl: '',
       skippedVersion: ''
     },
+    network: {
+      proxyMode: 'auto', // 'auto' (system/env) | 'custom' | 'direct'
+      proxyUrl: ''
+    },
     toolOverrides: {},
     stats: {
       totalGatewayRequests: 0,
@@ -158,6 +162,7 @@ export function loadSettings() {
       gateway: { ...def.gateway, ...(parsed.gateway || {}) },
       scheduler: { ...def.scheduler, ...(parsed.scheduler || {}) },
       update: { ...def.update, ...(parsed.update || {}) },
+      network: { ...def.network, ...(parsed.network || {}) },
       stats: { ...def.stats, ...(parsed.stats || {}) },
       visiblePlatforms: Array.isArray(parsed.visiblePlatforms) ? parsed.visiblePlatforms : def.visiblePlatforms,
       railPlatforms: Array.isArray(parsed.railPlatforms) ? parsed.railPlatforms : def.railPlatforms,
@@ -246,12 +251,18 @@ export function sanitizeAccount(acc) {
     tags: Array.isArray(acc.tags) ? acc.tags : [],
     primaryRemainingPct: acc.primaryRemainingPct ?? null,
     primaryResetAt: acc.primaryResetAt || null,
+    primaryWindowSeconds: acc.primaryWindowSeconds ?? null,
     secondaryRemainingPct: acc.secondaryRemainingPct ?? null,
     secondaryResetAt: acc.secondaryResetAt || null,
+    secondaryWindowSeconds: acc.secondaryWindowSeconds ?? null,
+    resetCreditsCount: Number(acc.resetCreditsCount) || 0,
+    additionalLimits: Array.isArray(acc.additionalLimits) ? acc.additionalLimits : [],
     subscriptionUntil: acc.subscriptionUntil || null,
     userId: acc.userId || '',
     authMode: acc.authMode || (hasCodexSnapshot ? 'OAuth 登录' : hasApiKey ? 'API Key' : acc.accountType === 'ide_profile' ? 'IDE 独立档案' : '未配置'),
     quotaSource: acc.quotaSource || 'unfetched',
+    quotaStale: Boolean(acc.quotaStale),
+    quotaProxyUsed: acc.quotaProxyUsed || '',
     quotaUpdatedAt: acc.quotaUpdatedAt || null,
     quotaError: acc.quotaError || '',
     gatewayRequests: Number(acc.gatewayRequests) || 0,
@@ -452,18 +463,21 @@ export function updateAccountRecord(id, body) {
   const acc = getRawAccount(id);
   if (!acc) throw new Error('账号不存在');
 
-  const strFields = ['name', 'emailOrLabel', 'userId', 'authMode', 'modelGroup', 'accountType', 'modelName', 'baseUrl', 'ideToolId', 'workspaceDir', 'notes', 'quotaSource', 'quotaError', 'lastPingStatus'];
+  const strFields = ['name', 'emailOrLabel', 'userId', 'authMode', 'modelGroup', 'accountType', 'modelName', 'baseUrl', 'ideToolId', 'workspaceDir', 'notes', 'quotaSource', 'quotaError', 'quotaProxyUsed', 'lastPingStatus'];
   for (const k of strFields) {
     if (typeof body[k] === 'string') acc[k] = body[k].trim();
   }
   if (typeof body.planTag === 'string' && body.planTag.trim()) acc.planTag = body.planTag.trim().toUpperCase().slice(0, 10);
   if (typeof body.inGatewayPool === 'boolean') acc.inGatewayPool = body.inGatewayPool;
   if (typeof body.syncCliOnSwitch === 'boolean') acc.syncCliOnSwitch = body.syncCliOnSwitch;
+  if (typeof body.quotaStale === 'boolean') acc.quotaStale = body.quotaStale;
   if (Array.isArray(body.tags)) acc.tags = body.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 6);
+  if (Array.isArray(body.additionalLimits)) acc.additionalLimits = body.additionalLimits.slice(0, 6);
   if (typeof body.priority === 'number') acc.priority = body.priority;
+  if (typeof body.resetCreditsCount === 'number') acc.resetCreditsCount = body.resetCreditsCount;
 
   // Real quota & telemetry fields (explicitly nullable)
-  for (const k of ['primaryRemainingPct', 'secondaryRemainingPct', 'lastPingMs']) {
+  for (const k of ['primaryRemainingPct', 'secondaryRemainingPct', 'primaryWindowSeconds', 'secondaryWindowSeconds', 'lastPingMs']) {
     if (body[k] === null || typeof body[k] === 'number') acc[k] = body[k];
   }
   for (const k of ['primaryResetAt', 'secondaryResetAt', 'subscriptionUntil', 'quotaUpdatedAt', 'lastPingAt']) {

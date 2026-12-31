@@ -42,7 +42,8 @@ import {
 import { detectDefaultBrowser, openUrlInDefaultBrowser } from './browser-launcher.mjs';
 import { scanLocalTools } from './discovery.mjs';
 import { getGatewayStatus, startGateway, stopGateway } from './gateway.mjs';
-import { refreshAccountQuota } from './quota-refresh.mjs';
+import { refreshAccountQuota, testCodexNetworkConnectivity } from './quota-refresh.mjs';
+import { detectOsSystemProxy, resolveEffectiveProxy, normalizeProxyUrl } from './net-proxy.mjs';
 import {
   getAppVersion,
   checkForUpdates,
@@ -118,6 +119,10 @@ function buildBootstrapPayload() {
     appVersion: getAppVersion(),
     updateStatus: getCachedUpdateStatus(settings.update),
     announcement: getCachedAnnouncementSummary(),
+    networkStatus: {
+      osSystemProxy: detectOsSystemProxy(),
+      effectiveProxy: resolveEffectiveProxy('https://chatgpt.com/backend-api/wham/usage', settings.network || {})
+    },
     defaultBrowser: detectDefaultBrowser(),
     hasReaReport: fs.existsSync(REA_REPORT_FILE)
   };
@@ -276,10 +281,13 @@ async function handleApi(req, res, url, server) {
     const list = listRawAccounts().filter(a => targetGroup === 'all' || a.modelGroup === targetGroup);
     const results = [];
     for (const a of list) {
-      try { results.push({ id: a.id, ...(await refreshAccountQuota(a.id)) }); }
-      catch (err) { results.push({ id: a.id, ok: false, error: err.message }); }
+      try { results.push({ id: a.id, name: a.name, ...(await refreshAccountQuota(a.id)) }); }
+      catch (err) { results.push({ id: a.id, name: a.name, ok: false, error: err.message }); }
     }
-    return sendJson(res, 200, { ok: true, count: results.length, results });
+    const okCount = results.filter(r => r.ok).length;
+    const failCount = results.length - okCount;
+    const firstError = results.find(r => !r.ok)?.error || '';
+    return sendJson(res, 200, { ok: true, count: results.length, okCount, failCount, firstError, results });
   }
   const accLaunch = pathname.match(/^\/api\/accounts\/([^/]+)\/launch$/);
   if (accLaunch && method === 'POST') {
@@ -334,6 +342,36 @@ async function handleApi(req, res, url, server) {
   }
   if (pathname === '/api/scheduler/run' && method === 'POST') {
     return sendJson(res, 200, { ok: true, scheduler: await runScheduledCheck() });
+  }
+
+  if (pathname === '/api/settings/network' && method === 'PUT') {
+    const body = await readJsonBody(req);
+    const s = loadSettings();
+    const mode = ['auto', 'custom', 'direct'].includes(body.proxyMode) ? body.proxyMode : 'auto';
+    const rawUrl = typeof body.proxyUrl === 'string' ? body.proxyUrl.trim() : '';
+    const norm = rawUrl ? normalizeProxyUrl(rawUrl) : '';
+    if (mode === 'custom' && rawUrl && !norm) {
+      return sendJson(res, 400, { error: '代理地址格式无效，请使用如 http://127.0.0.1:7897 或 socks5://127.0.0.1:7897' });
+    }
+    s.network = { proxyMode: mode, proxyUrl: norm };
+    saveSettings(s);
+    return sendJson(res, 200, {
+      ok: true,
+      network: s.network,
+      networkStatus: {
+        osSystemProxy: detectOsSystemProxy(),
+        effectiveProxy: resolveEffectiveProxy('https://chatgpt.com/backend-api/wham/usage', s.network)
+      }
+    });
+  }
+  if (pathname === '/api/network/test' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const s = loadSettings();
+    const probeCfg = body && (body.proxyMode || body.proxyUrl !== undefined)
+      ? { proxyMode: body.proxyMode || 'auto', proxyUrl: normalizeProxyUrl(body.proxyUrl || '') }
+      : (s.network || {});
+    const result = await testCodexNetworkConnectivity(probeCfg);
+    return sendJson(res, 200, { ok: true, result });
   }
 
   // Gateway

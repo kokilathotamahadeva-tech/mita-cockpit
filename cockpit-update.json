@@ -1,17 +1,17 @@
 {
   "product": "mita-cockpit",
   "channel": "stable",
-  "latestVersion": "3.2.0",
+  "latestVersion": "3.2.1",
   "minSupportedVersion": "3.0.0",
   "publishedAt": "2026-12-31",
   "releaseNotes": [
-    "全平台正式发布：Windows (Inno Setup + Portable) / macOS (Apple Silicon & Intel) / Linux (x64 & ARM64 .deb/.tar.gz)",
-    "本机同模型多账号独立目录 AES-256-GCM 封装，纯 Node.js 本机用户绑定加密零攻击性架构",
-    "默认浏览器隐私模式官方登录、规范身份 Upsert 与切出前自动回写最新 OAuth Token",
-    "14 个官方矢量厂商图标、袖珍米塔桌面图标、《MiSide》4K 原版衣柜与 3 连点衣柜打响指彩蛋",
-    "接入米塔公告管理台，与米塔检测保持一致的双源远程公告与顶部横幅体验"
+    "修复 Codex 额度显示偏差：彻底移除会跨账号污染的本机历史会话日志兜底，严格同步官方 wham/usage 实时接口",
+    "新增纯 Node.js 零依赖代理隧道（支持 HTTP CONNECT / HTTPS / SOCKS5h）与 Windows 原生 WinINet 系统代理实时桥接",
+    "新增 Codex OAuth refresh_token 自动续签与同身份磁盘新 Token 同步，按窗口时长精准区分 5h / 周额度与附加试用额度",
+    "新增「网络代理设置」面板与一键 chatgpt.com 连通性测试；升级精确重置时刻显示、过期自动刷新与防连点并发锁",
+    "通过全部零攻击性安全审计（verify-av-hygiene），同步发布 Windows / macOS (ARM64+x64) / Linux (x64+ARM64) 全平台安装包"
   ],
   "downloadPageUrl": "https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest",
-  "sha256": "25d298bde510f33942fa7f9625ec0be944401181b9658e29b1538b7e08477e6e",
+  "sha256": "321b7b83df213d015d2db480f11ca869f82a2b55983ada0d5ad28cf96a370836",
   "forceUpdate": false
 }

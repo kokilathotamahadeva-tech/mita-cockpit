@@ -306,6 +306,35 @@
 
             <div class="frosted-card">
               <div class="card-head-sm">
+                <span>网络代理设置（Codex 官方实时额度 &amp; OAuth 续签通道）</span>
+                <div class="row-gap">
+                  <button class="pill-btn" id="btnTestNetProxy">测试 chatgpt.com 连通性</button>
+                  <button class="btn-blue btn-sm" id="btnSaveNetProxy">保存</button>
+                </div>
+              </div>
+              <div class="form-stack">
+                <div class="cp-enc-line">
+                  <span class="cp-enc-left" id="netProxyStatusLine">正在检测系统代理...</span>
+                  <span class="muted-small" id="netProxyHint">支持 HTTP / HTTPS / SOCKS5</span>
+                </div>
+                <div class="form-row-2">
+                  <label>代理模式
+                    <select id="setNetProxyMode">
+                      <option value="auto">自动跟随系统代理 / 环境变量（推荐）</option>
+                      <option value="custom">自定义代理地址</option>
+                      <option value="direct">强制直连（不走代理）</option>
+                    </select>
+                  </label>
+                  <label>自定义代理地址（模式为自定义时生效）
+                    <input type="text" id="setNetProxyUrl" placeholder="例如 http://127.0.0.1:7897 或 socks5://127.0.0.1:7897" />
+                  </label>
+                </div>
+                <div class="muted-small">米塔驾驶舱直接请求官方 <code>chatgpt.com/backend-api/wham/usage</code> 获取真实额度（与 Cockpit 一致），不再读取可能跨账号污染的本机历史会话日志。</div>
+              </div>
+            </div>
+
+            <div class="frosted-card">
+              <div class="card-head-sm">
                 <span>更新服务与远程公告配置（已接入米塔公告管理台双源规范）</span>
                 <div class="row-gap">
                   <span class="title-chip">零攻击性只读检测 · 升级自动保留 data/</span>
@@ -320,7 +349,7 @@
                   <span class="muted-small" id="updateMirrorsHint">双源：GitHub Raw + jsDelivr</span>
                 </div>
                 <div class="form-row-2">
-                  <label>GitHub 仓库（owner/repo）<input type="text" id="setUpdRepo" placeholder="kokilathotamahadeva-tech/mitaaita" /></label>
+                  <label>GitHub 仓库（owner/repo）<input type="text" id="setUpdRepo" placeholder="kokilathotamahadeva-tech/mita-cockpit" /></label>
                   <label>分支（Branch）<input type="text" id="setUpdBranch" placeholder="main" /></label>
                 </div>
                 <div class="form-row-2">
@@ -333,7 +362,7 @@
                 </div>
                 <div class="row-gap" style="justify-content:space-between">
                   <label class="chk-plain"><input type="checkbox" id="setUpdAutoCheck" /> 启动时静默检查更新与远程公告（3.5s 超时，离线自动降级缓存）</label>
-                  <span class="muted-small">打包发版命令：<code>npm run build:release</code>（自动算 SHA-256 并生成清单）</span>
+                  <span class="muted-small">打包发版命令：<code>npm run build:installer</code></span>
                 </div>
               </div>
             </div>

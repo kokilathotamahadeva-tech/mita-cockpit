@@ -278,8 +278,8 @@ export function startOfficialLoginSession(platformId, customName = '', options =
             codexConfigToml: cfgRaw
           });
 
-          // Immediately attempt real quota refresh (capped at 3.5s so import feels snappy)
-          try { await refreshAccountQuota(acc.id, { timeoutMs: 3500 }); } catch {}
+          // Immediately attempt real quota refresh (via proxy-aware live API)
+          try { await refreshAccountQuota(acc.id, { timeoutMs: 8000 }); } catch {}
 
           steps[4].status = 'done';
           steps[5].status = 'active';
@@ -423,9 +423,9 @@ export async function importCurrentCliAccount(kind, customName = '') {
       notes: `从本机 ${codexHome} 安全纳管`
     }, { apiKey: parsedApiKey, codexAuthRaw: authRaw, codexConfigToml: cfgRaw });
 
-    // Trigger real quota fetch with brisk 3.5s cap + instant local session fallback
+    // Trigger real live API quota fetch (via proxy-aware client)
     if (meta.hasOAuthToken) {
-      try { await refreshAccountQuota(acc.id, { timeoutMs: 3500 }); } catch {}
+      try { await refreshAccountQuota(acc.id, { timeoutMs: 8000 }); } catch {}
     }
     return { ...sanitizeAccount(getRawAccount(acc.id) || acc), wasUpdated: Boolean(acc._wasUpdated) };
   }
