@@ -1839,7 +1839,99 @@ mita-cockpit next claude`;
     } catch (err) { toast(err.message, 'err'); }
   }
 
-  async function doSwitch(id) {
+  function desktopDialog(account) {
+    const stages = ['检查目标实例','检查绑定账号','检查账号占用','停止原实例','准备登录凭据','写入实例配置','启动 Codex 客户端'];
+    const root = '/api/codex-switch';
+    const target = maskText(account.name || account.emailOrLabel);
+    const quotas = [
+      [fmtWindowLabel(account.primaryWindowSeconds,'5h'),account.primaryRemainingPct,account.primaryResetAt],
+      [fmtWindowLabel(account.secondaryWindowSeconds,'Weekly'),account.secondaryRemainingPct,account.secondaryResetAt]
+    ].filter(([,pct])=>Number.isFinite(pct));
+    const quotaHint = quotas.map(([label,pct,reset]) => {
+      const exhausted = pct === 0 && !account.quotaStale && (!reset || Date.parse(reset) > Date.now());
+      const value = exhausted ? '已用完' + (reset ? ' · ' + fmtCountdown(reset) + ' 重置' : '') : '剩余 ' + pct + '%';
+      return `<span class="${exhausted ? 'exhausted' : ''}">${esc(label)} ${esc(value)}</span>`;
+    }).join('');
+    let task;
+    let busy = false;
+    function render(job) {
+      const pct = job.state === 'done' ? 100 : Math.floor(Math.max(job.index,0) * 100 / stages.length);
+      $('switchPercent').textContent = pct + '%';
+      $('switchMeter').value = pct;
+      $('switchSteps').innerHTML = stages.map((label,i) => {
+        const done = i < job.index || job.state === 'done';
+        const active = i === job.index && !done;
+        const skip = job.skipped.includes(i);
+        const status = skip ? '已跳过' : done ? '已完成' : !active ? '等待' :
+          ({running:'处理中',cancelled:'已取消',failed:'失败'})[job.state];
+        const cls = skip ? '' : done ? 'done' : active ? job.state : '';
+        return `<li class="${cls}"><b>${skip ? '–' : done ? '✓' : active ? '●' : ''}</b>
+          <strong>${label}</strong><span>${status}</span><small>${esc(job.notes[i] || '等待前序步骤完成')}</small></li>`;
+      }).join('');
+      $('switchSteps').children[job.index]?.scrollIntoView({block:'nearest'});
+      cancel.disabled = !job.key || job.written || job.cancelled;
+      cancel.textContent = job.cancelled ? '取消中…' : '取消';
+    }
+    async function start() {
+      if (busy) return;
+      busy = true;
+      $('btnCloseModal').disabled = true;
+      primary.hidden = cli.hidden = true;
+      $('switchHint').hidden = true;
+      try {
+        task = await api(root, {method:'POST',body:{id:account.id,restart:true}});
+        while (true) {
+          render(task);
+          if (task.state !== 'running') break;
+          await new Promise(resolve => setTimeout(resolve, 330));
+          task = await api(root + '/' + task.key);
+        }
+        if (task.state === 'done') {
+          $('modalTitle').textContent = 'Codex 实例已启动';
+          window.dispatchEvent(new CustomEvent('mita:account-switched',{detail:{id:account.id}}));
+        } else $('modalTitle').textContent = task.state === 'cancelled' ? '已取消切换' : '切换未完成';
+      } catch (err) {
+        $('switchHint').hidden = false;
+        $('switchHint').textContent = err.message;
+      } finally {
+        busy = false;
+        $('btnCloseModal').disabled = false;
+        cancel.textContent = '关闭';
+        cancel.disabled = false;
+        await refreshBootstrap(true);
+      }
+    }
+    async function stop() {
+      if (!busy) return closeModal();
+      if (!task?.key || task.written) return;
+      cancel.disabled = true;
+      try { await api(root + '/' + task.key + '/cancel', {method:'POST'}); }
+      catch (err) { toast(err.message,'err'); }
+    }
+    openModal('启动 Codex 实例',`
+      <div id="desktopSwitch">
+        <div class="switch-target">${ui('refresh')}<span>默认实例</span><strong>${esc(target)}</strong></div>
+        <div class="switch-quota">${quotaHint || '额度待确认'}${account.quotaStale ? ' · 上次记录' : ''}</div>
+        <p id="switchHint">切换时会自动退出并重启 Codex，请先保存工作。仅同步 CLI 会保留已打开的桌面会话。</p>
+        <div class="switch-progress" aria-live="polite">启动进度<span id="switchPercent"></span></div>
+        <progress id="switchMeter" max="100" value="0"></progress>
+        <ol id="switchSteps"></ol>
+      </div>`, [
+        {label:'取消',onClick:stop},
+        {label:'仅同步 CLI',onClick:()=>{closeModal();doSwitch(account.id,true);}},
+        {label:'切换并重启 Codex',className:'btn-blue btn-sm',onClick:start}
+      ], false, {preventBackdropClose:true});
+    const [cancel,cli,primary] = $('modalFoot').children;
+    $('modalLockBadge').classList.add('hidden');
+    render({state:'ready', index:-1, notes:[], skipped:[]});
+    cancel.disabled = false;
+  }
+
+  async function doSwitch(id, cliOnly = false) {
+    const account = S.boot.accounts.find(a => a.id === id);
+    if (!cliOnly && S.boot.desktopAvailable && account?.accountType === 'cli_codex' && account.hasCodexSnapshot && account.authMode !== 'API Key') {
+      return desktopDialog(account);
+    }
     try {
       const r = await api(`/api/accounts/${encodeURIComponent(id)}/switch`, { method: 'POST', body: {} });
       const res = r.result;
@@ -1855,6 +1947,10 @@ mita-cockpit next claude`;
   async function doCycleCurrent() {
     const target = S.platform === 'all' ? (S.boot.settings.gateway.defaultModelGroup || 'codex') : S.platform;
     try {
+      if (target === 'codex' && S.boot.desktopAvailable) {
+        const next = await api('/api/accounts/group/codex/next');
+        return doSwitch(next.id);
+      }
       const r = await api(`/api/accounts/group/${encodeURIComponent(target)}/next`, { method: 'POST', body: {} });
       toast(`[${target}] 已轮换：${r.result.switched.fromName} → ${r.result.switched.toName}`, 'ok');
       window.dispatchEvent(new CustomEvent('mita:account-switched', { detail: { group: target } }));
@@ -2295,6 +2391,15 @@ mita-cockpit next claude`;
 
   hydrateStaticIcons();
   refreshBootstrap(true).then(() => {
+    const request = new URLSearchParams(location.search).get('switch');
+    if (request && S.boot?.desktopAvailable) {
+      history.replaceState(null,'','/');
+      const account = S.boot.accounts.find(a=>a.id === request && a.accountType === 'cli_codex');
+      if (account) {
+        showAccountsPage('codex','grid');
+        return desktopDialog(account);
+      }
+    }
     autoRefreshStaleCodexOnLoad().catch(() => {});
     if (!sessionStorage.getItem('mita_cockpit_ann_shown') && S.boot?.announcement?.data) {
       sessionStorage.setItem('mita_cockpit_ann_shown', '1');

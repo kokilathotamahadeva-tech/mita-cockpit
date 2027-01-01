@@ -856,7 +856,7 @@ def update_sha256_manifest(version: str, out_dir: Path):
 
 def main():
     ap = argparse.ArgumentParser(description="Build macOS & Linux release packages for 米塔驾驶舱")
-    ap.add_argument("--version", default="3.2.0")
+    ap.add_argument("--version", default="3.2.3")
     ap.add_argument("--node-version", default=DEFAULT_NODE_VERSION)
     ap.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR))
     ap.add_argument("--cache-dir", default=str(DEFAULT_NODE_CACHE))

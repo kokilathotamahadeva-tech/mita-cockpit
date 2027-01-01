@@ -1,9 +1,9 @@
 {
     "name":  "mita-cockpit",
-    "version":  "3.2.2",
+    "version":  "3.2.3",
     "private":  true,
     "type":  "module",
-    "description":  "米塔驾驶舱 v3.2.2 — 跨平台本地同模型多账号 AES-256-GCM 独立封装、本机实测生效核验、内嵌 2fa.fun 与一键切换桌面工具 (Windows / macOS / Linux)",
+    "description":  "米塔驾驶舱 v3.2.3 — 跨平台本地同模型多账号 AES-256-GCM 独立封装、本机实测生效核验、内嵌 2fa.fun 与一键切换桌面工具 (Windows / macOS / Linux)",
     "scripts":  {
                     "start":  "node src/server.mjs",
                     "cli":  "node src/cli.mjs",

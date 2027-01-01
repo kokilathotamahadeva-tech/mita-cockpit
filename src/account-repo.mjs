@@ -70,9 +70,11 @@ export function getAccountDir(accountId) {
 
 function writeAtomic(filePath, text) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = filePath + '.tmp';
-  fs.writeFileSync(tmp, text, 'utf8');
-  fs.renameSync(tmp, filePath);
+  const tmp = filePath + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, filePath);
+  } finally { fs.rmSync(tmp, { force:true }); }
 }
 
 function backupCliFile(srcPath, tag) {
@@ -711,27 +713,31 @@ function applyCodexCliConfig(acc) {
   const backups = [];
   const actions = [];
 
-  if (sec.codexAuthRaw && sec.codexAuthRaw.trim()) {
-    const b = backupCliFile(authPath, 'codex_auth');
-    if (b) backups.push(b);
-    writeAtomic(authPath, sec.codexAuthRaw);
-    actions.push(`已原子写入 ${authPath}（恢复加密 OAuth/凭据快照，保留现有 config.toml 不覆盖）`);
-  } else if (sec.apiKey && sec.apiKey.trim()) {
-    const b = backupCliFile(authPath, 'codex_auth');
-    if (b) backups.push(b);
-    writeAtomic(authPath, JSON.stringify({ OPENAI_API_KEY: sec.apiKey.trim() }, null, 2));
-    actions.push(`已原子写入 ${authPath}（API Key 模式）`);
-  } else {
-    throw new Error(`账号「${acc.name}」尚未保存有效的 Codex 凭据，无法切换本机 ~/.codex/auth.json`);
-  }
-
-  // Post-write ground-truth verification against disk!
-  const verified = getLiveCliDiskIdentity('codex');
+  const raw = sec.codexAuthRaw?.trim() ? sec.codexAuthRaw :
+    (sec.apiKey?.trim() ? JSON.stringify({ OPENAI_API_KEY: sec.apiKey.trim() }) : '');
   const targetCid = resolveAccountCanonicalIdentity(acc);
-  const verifiedOnDisk = Boolean(verified.exists && verified.cid && (!targetCid || verified.cid === targetCid));
-  if (verifiedOnDisk) {
-    actions.push(`已核验磁盘实际生效身份：${verified.email || verified.cid}`);
+  if (!targetCid || computeCanonicalIdentity({ modelGroup:'codex', codexAuthRaw:raw }) !== targetCid) {
+    throw new Error('登录信息缺失或与目标账号不匹配，请重新授权');
   }
+  const previous = fs.existsSync(authPath) ? fs.readFileSync(authPath,'utf8') : null;
+  if (raw !== previous) {
+    if (previous !== null) {
+      const backup = path.join(CLI_BACKUPS_DIR, 'codex_auth_' + crypto.randomUUID() + '.enc');
+      writeEncryptedVaultFile(backup, { codexAuthRaw: previous });
+      backups.push(backup);
+    }
+    writeAtomic(authPath, raw);
+  }
+  const verified = getLiveCliDiskIdentity('codex');
+  const verifiedOnDisk = verified.cid === targetCid;
+  if (!verifiedOnDisk) {
+    if (fs.existsSync(authPath) && fs.readFileSync(authPath,'utf8') === raw) {
+      if (previous === null) fs.unlinkSync(authPath);
+      else writeAtomic(authPath, previous);
+    }
+    throw new Error('本机登录身份核验失败，请检查是否有其他程序在切换账号');
+  }
+  actions.push('已核验本机 auth.json，保留原有 config.toml');
   return { synced: true, verifiedOnDisk, targetDir: codexHome, backups, actions };
 }
 
@@ -788,7 +794,7 @@ export function launchIdeAccount(acc) {
 }
 
 // Capture rotated OAuth token of WHICHEVER managed Codex account currently lives in ~/.codex/auth.json
-function captureRealDiskCodexBeforeSwitch(allAccounts, targetId) {
+function captureRealDiskCodexBeforeSwitch(allAccounts) {
   const authPath = path.join(getCodexHome(), 'auth.json');
   if (!fs.existsSync(authPath)) return null;
   try {
@@ -798,12 +804,17 @@ function captureRealDiskCodexBeforeSwitch(allAccounts, targetId) {
     if (!diskCid) return null;
     const realDiskPeer = allAccounts.find(a =>
       a.accountType === 'cli_codex' &&
-      a.id !== targetId &&
       resolveAccountCanonicalIdentity(a) === diskCid
     );
     if (!realDiskPeer) return null;
     const prevSec = readAccountSecret(realDiskPeer.id);
     if (prevSec.codexAuthRaw === diskRaw) return null;
+    const time = raw => {
+      const auth = safeJsonParse(raw);
+      return Math.max(Date.parse(auth?.last_refresh) || 0,
+        Number(decodeJwtClaim(auth?.tokens?.access_token || auth?.access_token)?.iat || 0) * 1000);
+    };
+    if (time(prevSec.codexAuthRaw) > time(diskRaw)) return null;
     const merged = writeAccountSecret(realDiskPeer.id, { codexAuthRaw: diskRaw });
     const meta = extractCodexIdentityFromRaw(diskRaw);
     realDiskPeer.credentialFingerprint = credentialFingerprint(merged);
@@ -813,7 +824,7 @@ function captureRealDiskCodexBeforeSwitch(allAccounts, targetId) {
     writeAccountRecord(realDiskPeer);
     return `切出前已自动回写本机生效账号「${realDiskPeer.name}」的最新 OAuth Token，切回时不掉登录态`;
   } catch {
-    return null;
+    throw new Error('未能保存当前账号的最新登录信息，已停止切换');
   }
 }
 
@@ -835,7 +846,7 @@ export function switchAccount(id, options = {}) {
       throw new Error('该 CLI 账号已关闭「切号时同步写入本机 CLI 配置」，为避免界面与本机实际账号不一致，已拒绝空切；请先在编辑中开启 CLI 同步。');
     }
     if (target.accountType === 'cli_codex') {
-      preSwitchCaptureNote = captureRealDiskCodexBeforeSwitch(all, target.id);
+      preSwitchCaptureNote = captureRealDiskCodexBeforeSwitch(all);
       cliSync = applyCodexCliConfig(target);
     } else if (target.accountType === 'cli_claude') {
       cliSync = applyClaudeCliConfig(target);
@@ -887,14 +898,17 @@ export function switchAccount(id, options = {}) {
   return { ok: true, switched: record, account: sanitizeAccount(liveAfter), cliSync, ideLaunch };
 }
 
-export function cycleNextAccount(modelGroup, options = {}) {
+export function nextAccount(modelGroup) {
   const peers = listRawAccounts()
     .filter(a => a.modelGroup === modelGroup)
     .sort((a, b) => (a.priority || 99) - (b.priority || 99));
   if (peers.length === 0) throw new Error(`平台 ${modelGroup} 暂无已导入账号`);
-  if (peers.length === 1) return switchAccount(peers[0].id, options);
   const idx = peers.findIndex(a => a.isActive);
-  return switchAccount(peers[(idx + 1) % peers.length].id, options);
+  return peers[(idx + 1) % peers.length];
+}
+
+export function cycleNextAccount(modelGroup, options = {}) {
+  return switchAccount(nextAccount(modelGroup).id, options);
 }
 
 export function cleanIdeAccountCache(id) {
@@ -914,14 +928,16 @@ export function cleanIdeAccountCache(id) {
 }
 
 export function getTraySummary() {
-  const accounts = listRawAccounts();
+  const accounts = listSanitizedAccounts();
   const groups = PLATFORMS.map(p => ({
     id: p.id,
     label: p.name,
     items: accounts
       .filter(a => a.modelGroup === p.id)
       .sort((a, b) => (a.priority || 99) - (b.priority || 99))
-      .map(a => ({ id: a.id, name: a.name, modelName: a.modelName, isActive: Boolean(a.isActive) }))
+      .map(a => ({ id: a.id, name: a.name, modelName: a.modelName,
+        desktopSwitch: a.accountType === 'cli_codex' && a.hasCodexSnapshot && a.authMode !== 'API Key',
+        isActive: Boolean(a.isActive) }))
   })).filter(g => g.items.length > 0);
   return { groups };
 }

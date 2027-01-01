@@ -1,17 +1,15 @@
 {
   "product": "mita-cockpit",
   "channel": "stable",
-  "latestVersion": "3.2.2",
+  "latestVersion": "3.2.3",
   "minSupportedVersion": "3.0.0",
   "publishedAt": "2027-01-01",
   "releaseNotes": [
-    "重构「当前账户」唯一事实来源：实时核验本机 ~/.codex/auth.json 与 ~/.claude/settings.json，彻底杜绝隔离登录或外部切号时界面状态错乱；切号只原子切换 auth.json 绝不覆盖 config.toml",
-    "账号登录弹窗右侧直接内嵌 https://2fa.fun/（支持剪贴板复制、持久化不重载，并内置纯本地离线 RFC 6238 TOTP 算码备用）",
-    "登录弹窗新增防误触锁定保护：点空白处不关闭、等待官方授权时关闭需二次确认、防误切平台与刷新拦截，并提供明确「取消本次登录」按钮",
-    "新增翠绿登录成功反馈面板：入库即展示账号详情、本机生效/备用状态、5h/周额度预览，支持一键立即切换或继续登录下一个账号",
-    "升级疯狂米塔彩蛋交互：「我想离开」按钮前 3 次点击均会伴随幽灵闪屏与逐级台词丝滑躲避，第 4 次点击才放行"
+    "切换 Windows 商店版 Codex 默认实例时，驾驶舱会自动关闭窗口、退出托盘并重启客户端。请先保存工作。",
+    "确认原实例已退出后才写入新账号。退出超时会停止切换，保留原登录信息。",
+    "选择「仅同步 CLI」可保留当前桌面会话。"
   ],
   "downloadPageUrl": "https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest",
-  "sha256": "c2242f1cb8cade7785a284f20d7f5dec1e8226e6873336b62cf5f105ceee83fd",
+  "sha256": "398b118ca39241e4fc0d7e041825cd7ce366ad63f8e92151319a47f74bd73296",
   "forceUpdate": false
 }

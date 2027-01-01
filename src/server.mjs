@@ -1,3 +1,4 @@
+import { createSwitcher, desktopAvailable } from './codex-switch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import {
   loadSwitchHistory,
   switchAccount,
   cycleNextAccount,
+  nextAccount,
   launchIdeAccount,
   cleanIdeAccountCache,
   getTraySummary,
@@ -73,6 +75,7 @@ const MIME = {
 };
 
 let schedulerTimer = null;
+const desktopSwitch = createSwitcher();
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -105,6 +108,7 @@ function buildBootstrapPayload() {
   const settings = loadSettings();
   return {
     settings,
+    desktopAvailable,
     platforms: PLATFORMS,
     accounts: listSanitizedAccounts(),
     accountsRootDir: ACCOUNTS_DIR,
@@ -173,6 +177,12 @@ function openExplorerPath(targetPath) {
 async function handleApi(req, res, url, server) {
   const method = req.method || 'GET';
   const pathname = url.pathname;
+
+  const { host, origin } = req.headers;
+  if (!/^(127\.0\.0\.1|localhost):\d+$/i.test(host) || (origin && origin !== 'http://' + host)
+      || req.headers['sec-fetch-site'] === 'cross-site') {
+    return sendJson(res, 403, { error: '仅允许本机同源请求' });
+  }
 
   if (pathname === '/api/health' && method === 'GET') {
     const settings = loadSettings();
@@ -258,15 +268,32 @@ async function handleApi(req, res, url, server) {
   }
 
   // Switching & per-account actions
+  if (pathname === '/api/codex-switch' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!desktopAvailable || body.restart !== true || typeof body.id !== 'string') {
+      return sendJson(res, 400, {error:'未确认重启或当前环境不支持桌面换号'});
+    }
+    if (desktopSwitch.busy()) return sendJson(res, 409, {error:'桌面换号进行中'});
+    return sendJson(res, 202, desktopSwitch.start(body.id));
+  }
+  const task = pathname.match(/^\/api\/codex-switch\/([a-f0-9-]+)(\/cancel)?$/);
+  if (task && method === (task[2] ? 'POST' : 'GET')) {
+    return sendJson(res, 200, desktopSwitch.status(task[1], Boolean(task[2])));
+  }
+  if (pathname === '/api/accounts/group/codex/next' && method === 'GET') {
+    return sendJson(res, 200, {id:nextAccount('codex').id});
+  }
   const accGroupNext = pathname.match(/^\/api\/accounts\/group\/([^/]+)\/next$/);
   if (accGroupNext && method === 'POST') {
     const body = await readJsonBody(req);
+    if (desktopSwitch.busy()) return sendJson(res, 409, {error:'桌面换号进行中'});
     const result = cycleNextAccount(decodeURIComponent(accGroupNext[1]), body);
     return sendJson(res, 200, { ok: true, result });
   }
   const accSwitch = pathname.match(/^\/api\/accounts\/([^/]+)\/switch$/);
   if (accSwitch && method === 'POST') {
     const body = await readJsonBody(req);
+    if (desktopSwitch.busy()) return sendJson(res, 409, {error:'桌面换号进行中'});
     const result = switchAccount(decodeURIComponent(accSwitch[1]), body);
     return sendJson(res, 200, { ok: true, result });
   }

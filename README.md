@@ -8,10 +8,10 @@
 
 *Cross-Platform Local Multi-Account AI Switcher, Live Disk-Verified Active Account Detection, Embedded 2fa.fun Login Assistant, Proxy-Aware Live Quota Sync & Local 429-Failover API Gateway for Windows, macOS, and Linux*
 
-[![Latest Release](https://img.shields.io/badge/版本-v3.2.2%20全平台正式版-2563eb?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows-Inno%20Setup%20安装包%20(29.8MB)-16a34a?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Setup-v3.2.2.exe)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-0f172a?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-macOS-arm64-v3.2.2.tar.gz)
-[![Linux](https://img.shields.io/badge/Linux-.deb%20%2F%20.tar.gz-d97706?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-x64-v3.2.2.deb)
+[![Latest Release](https://img.shields.io/badge/版本-v3.2.3%20全平台正式版-2563eb?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-Inno%20Setup%20安装包-16a34a?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Setup-v3.2.3.exe)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2F%20Intel-0f172a?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-macOS-arm64-v3.2.3.tar.gz)
+[![Linux](https://img.shields.io/badge/Linux-.deb%20%2F%20.tar.gz-d97706?style=for-the-badge)](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-x64-v3.2.3.deb)
 [![Official Site](https://img.shields.io/badge/官方模型对比站-compare.mitaaita.com-7c3aed?style=for-the-badge)](https://compare.mitaaita.com/)
 
 </div>
@@ -24,16 +24,16 @@
 > 🧪 **兄弟项目 · 米塔检测 (Mita Detector)**：[kokilathotamahadeva-tech/mitaaita](https://github.com/kokilathotamahadeva-tech/mitaaita)  
 > 🚀 **Releases 发行页（始终指向最新版）**：[https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/latest)
 
-| 平台 | 架构 / 适用系统 | 安装包类型 | 大小 | 一键直链下载 |
-| :--- | :--- | :--- | :---: | :---: |
-| **Windows** | Windows 10 / 11 (x64) | 标准 Inno Setup 简体中文安装包（推荐，免管理员） | 29.77 MB | [**⬇️ 下载 Setup.exe**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Setup-v3.2.2.exe) |
-| **Windows** | Windows 10 / 11 (x64) | 免安装便携压缩包 | 39.06 MB | [**📦 下载 Portable.zip**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Portable-v3.2.2.zip) |
-| **macOS** | Apple Silicon (M1 / M2 / M3 / M4) | `米塔驾驶舱.app` + 一键安装脚本 | 38.60 MB | [**🍎 下载 macOS ARM64**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-macOS-arm64-v3.2.2.tar.gz) |
-| **macOS** | Intel Mac (x64) | `米塔驾驶舱.app` + 一键安装脚本 | 39.86 MB | [**🍎 下载 macOS Intel**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-macOS-x64-v3.2.2.tar.gz) |
-| **Linux** | Ubuntu / Debian / Mint (x64 / amd64) | 标准 `.deb` 安装包 | 43.87 MB | [**🐧 下载 Linux x64 .deb**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-x64-v3.2.2.deb) |
-| **Linux** | 全发行版通用 (x64：Arch / Fedora / CentOS 等) | 免 root 便携压缩包 | 43.87 MB | [**📦 下载 Linux x64 .tar.gz**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-x64-v3.2.2.tar.gz) |
-| **Linux** | Ubuntu / Debian / 树莓派 (ARM64) | 标准 `.deb` 安装包 | 43.65 MB | [**🐧 下载 Linux ARM64 .deb**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-arm64-v3.2.2.deb) |
-| **Linux** | 全发行版通用 (ARM64) | 免 root 便携压缩包 | 43.65 MB | [**📦 下载 Linux ARM64 .tar.gz**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-arm64-v3.2.2.tar.gz) |
+| 平台 | 架构 / 适用系统 | 安装包类型 | 一键直链下载 |
+| :--- | :--- | :--- | :---: |
+| **Windows** | Windows 10 / 11 (x64) | 标准 Inno Setup 简体中文安装包（推荐，免管理员） | [**⬇️ 下载 Setup.exe**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Setup-v3.2.3.exe) |
+| **Windows** | Windows 10 / 11 (x64) | 免安装便携压缩包 | [**📦 下载 Portable.zip**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Portable-v3.2.3.zip) |
+| **macOS** | Apple Silicon (M1 / M2 / M3 / M4) | `米塔驾驶舱.app` + 一键安装脚本 | [**🍎 下载 macOS ARM64**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-macOS-arm64-v3.2.3.tar.gz) |
+| **macOS** | Intel Mac (x64) | `米塔驾驶舱.app` + 一键安装脚本 | [**🍎 下载 macOS Intel**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-macOS-x64-v3.2.3.tar.gz) |
+| **Linux** | Ubuntu / Debian / Mint (x64 / amd64) | 标准 `.deb` 安装包 | [**🐧 下载 Linux x64 .deb**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-x64-v3.2.3.deb) |
+| **Linux** | 全发行版通用 (x64：Arch / Fedora / CentOS 等) | 免 root 便携压缩包 | [**📦 下载 Linux x64 .tar.gz**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-x64-v3.2.3.tar.gz) |
+| **Linux** | Ubuntu / Debian / 树莓派 (ARM64) | 标准 `.deb` 安装包 | [**🐧 下载 Linux ARM64 .deb**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-arm64-v3.2.3.deb) |
+| **Linux** | 全发行版通用 (ARM64) | 免 root 便携压缩包 | [**📦 下载 Linux ARM64 .tar.gz**](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-arm64-v3.2.3.tar.gz) |
 
 ---
 
@@ -41,7 +41,7 @@
 
 #### Windows (PowerShell)
 ```powershell
-Invoke-WebRequest -Uri "https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Setup-v3.2.2.exe" -OutFile "$env:USERPROFILE\Downloads\Mita-Cockpit-Setup-v3.2.2.exe"; Start-Process "$env:USERPROFILE\Downloads\Mita-Cockpit-Setup-v3.2.2.exe"
+Invoke-WebRequest -Uri "https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Setup-v3.2.3.exe" -OutFile "$env:USERPROFILE\Downloads\Mita-Cockpit-Setup-v3.2.3.exe"; Start-Process "$env:USERPROFILE\Downloads\Mita-Cockpit-Setup-v3.2.3.exe"
 ```
 
 #### macOS (终端 · 自动识别 Apple Silicon / Intel，自动安装至 `/Applications` 并启动)
@@ -54,24 +54,18 @@ curl -fsSL https://raw.githubusercontent.com/kokilathotamahadeva-tech/mita-cockp
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kokilathotamahadeva-tech/mita-cockpit/main/scripts/install-linux.sh | bash
 ```
-> Ubuntu / Debian 也可下载 `.deb` 后执行 `sudo apt install ./Mita-Cockpit-Linux-x64-v3.2.2.deb`，装完后运行 `mita-cockpit` 或从应用菜单点「米塔驾驶舱」启动（无图形环境支持 `mita-cockpit --no-browser`，停止服务运行 `mita-cockpit --stop`）。账号加密库保存于 `~/.local/share/mita-cockpit`。
+> Ubuntu / Debian 也可下载 `.deb` 后执行 `sudo apt install ./Mita-Cockpit-Linux-x64-v3.2.3.deb`，装完后运行 `mita-cockpit` 或从应用菜单点「米塔驾驶舱」启动（无图形环境支持 `mita-cockpit --no-browser`，停止服务运行 `mita-cockpit --stop`）。账号加密库保存于 `~/.local/share/mita-cockpit`。
 
 ---
 
-### 🔒 全平台 SHA-256 校验值（`v3.2.2`）
-
-```text
-c2242f1cb8cade7785a284f20d7f5dec1e8226e6873336b62cf5f105ceee83fd  Mita-Cockpit-Setup-v3.2.2.exe
-c2929dcc8ea84d65e148185d2115f794ed73c361f6d37639d1680543ff36e0ac  Mita-Cockpit-Portable-v3.2.2.zip
-befe8240e2a28a6cff498092a23f7ba295c85fe9630278edfa9e07ba1379a167  Mita-Cockpit-macOS-arm64-v3.2.2.tar.gz
-c783ef8abc2f2427978e68455e5bbe53a435931b5b952c91b3cc23d2211f20fc  Mita-Cockpit-macOS-x64-v3.2.2.tar.gz
-55428e9d4f7f3771f253c0eb538715b738a8f9ff8012dd1a3799e0fb484e7e88  Mita-Cockpit-Linux-x64-v3.2.2.deb
-4d926c26b92c431fca6dd90dc66a91a55c5a76e191fa2e53c6d1f92377661bd0  Mita-Cockpit-Linux-x64-v3.2.2.tar.gz
-f16e6dd89bc5146090875a495fe604a5ec6fdbee709eaa13129e98bda8f8bffe  Mita-Cockpit-Linux-arm64-v3.2.2.deb
-ed731a9a022201add506684cae6c17eaaa6a62b08c11e773c4c6a627114e68db  Mita-Cockpit-Linux-arm64-v3.2.2.tar.gz
-```
+[下载 v3.2.3 全平台 SHA-256 校验文件](https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/SHA256SUMS.txt)
 
 ---
+
+## Windows 自动切换 Codex 账号
+
+- 在 Windows 默认实例中，点击 Codex 账号卡的播放按钮或“轮换下个号”，核对目标账号与剩余额度。先保存工作，再选“切换并重启 Codex”。驾驶舱会自动关闭原窗口，并在客户端驻留托盘时请求 Windows 正常退出该实例。确认原实例停止后，驾驶舱才会切换账号并重新启动 Codex。退出超时会停止切换，保留原登录信息。
+- “仅同步 CLI”只更新本机登录文件。已运行的客户端可能继续使用原会话。桌面模式适用于 Windows 商店版 Codex 的默认用户目录。进度栏核验本机登录文件和新窗口，客户端最终登录状态以应用内显示为准。
 
 ## ✨ 核心功能 / Key Features
 
@@ -103,13 +97,13 @@ ed731a9a022201add506684cae6c17eaaa6a62b08c11e773c4c6a627114e68db  Mita-Cockpit-L
 - **Live Disk-Verified Active Account Detection**: Always verifies active Codex / Claude accounts directly against live `~/.codex/auth.json` and `~/.claude/settings.json` (never stale flags, never clobbers `config.toml`), automatically syncing external switches on window focus.
 - **Embedded `2fa.fun` + Anti-Misclick Login Flow**: Side-by-side embedded `2fa.fun` TOTP panel (plus offline WebCrypto RFC 6238 fallback), anti-misclick backdrop/tab lock during OAuth, and clear post-login success cards with one-click switch.
 - **Proxy-Aware Live Quota Sync & OAuth Auto-Refresh**: Queries `chatgpt.com/backend-api/wham/usage` through a zero-dependency HTTP CONNECT / HTTPS / SOCKS5h client honoring OS system proxies and auto-refreshing expired OAuth tokens.
-- **Direct Downloads (`v3.2.2`)**:
-  - Windows Installer (Inno Setup, 29.77 MB): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Setup-v3.2.2.exe
-  - Windows Portable (ZIP, 39.06 MB): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Portable-v3.2.2.zip
-  - macOS Apple Silicon (ARM64, 38.60 MB): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-macOS-arm64-v3.2.2.tar.gz
-  - macOS Intel (x64, 39.86 MB): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-macOS-x64-v3.2.2.tar.gz
-  - Linux Debian/Ubuntu (x64 `.deb`, 43.87 MB): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-x64-v3.2.2.deb
-  - Linux Universal Portable (x64 `.tar.gz`, 43.87 MB): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.2/Mita-Cockpit-Linux-x64-v3.2.2.tar.gz
+- **Direct Downloads (`v3.2.3`)**:
+  - Windows Installer (Inno Setup): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Setup-v3.2.3.exe
+  - Windows Portable (ZIP): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Portable-v3.2.3.zip
+  - macOS Apple Silicon (ARM64): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-macOS-arm64-v3.2.3.tar.gz
+  - macOS Intel (x64): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-macOS-x64-v3.2.3.tar.gz
+  - Linux Debian/Ubuntu (x64 `.deb`): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-x64-v3.2.3.deb
+  - Linux Universal Portable (x64 `.tar.gz`): https://github.com/kokilathotamahadeva-tech/mita-cockpit/releases/download/v3.2.3/Mita-Cockpit-Linux-x64-v3.2.3.tar.gz
 - **Official AI Model Comparison Site**: https://compare.mitaaita.com/
 
 ---
@@ -125,12 +119,12 @@ npm run verify:av
 
 # 3. 编译多平台图标并打包 macOS + Linux 发行包
 python3 launcher/make-icon.py
-python3 scripts/build-unix-packages.py --version "3.2.2"
+python3 scripts/build-unix-packages.py --version "3.2.3"
 ```
 
 ```powershell
 # 4. 在 Windows 上编译独立启动器 + Inno Setup 安装包 + 便携包 ZIP
-powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -Version "3.2.2"
+powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -Version "3.2.3"
 ```
 
 ## 📄 隐私承诺与开源协议

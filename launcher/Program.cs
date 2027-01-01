@@ -17,8 +17,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("米塔驾驶舱")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Mita Cockpit (MIT License)")]
 [assembly: AssemblyConfiguration("Release")]
-[assembly: AssemblyVersion("3.2.2.0")]
-[assembly: AssemblyFileVersion("3.2.2.0")]
+[assembly: AssemblyVersion("3.2.3.0")]
+[assembly: AssemblyFileVersion("3.2.3.0")]
 
 namespace MitaCockpitApp
 {
@@ -199,9 +199,10 @@ namespace MitaCockpitApp
             return null;
         }
 
-        internal static void OpenAppWindow(string appRoot, int port, bool useDefaultBrowser)
+        internal static void OpenAppWindow(string appRoot, int port, bool useDefaultBrowser, string switchId = null)
         {
             string url = "http://127.0.0.1:" + port;
+            if (!String.IsNullOrEmpty(switchId)) url += "/?switch=" + Uri.EscapeDataString(switchId);
             if (!useDefaultBrowser)
             {
                 string[] browsers = new string[]
@@ -315,7 +316,9 @@ namespace MitaCockpitApp
                             string accName = Convert.ToString(a["name"]);
                             bool isActive = a.ContainsKey("isActive") && Convert.ToBoolean(a["isActive"]);
                             ToolStripMenuItem aItem = new ToolStripMenuItem((isActive ? "✓ " : "    ") + accName);
-                            aItem.Click += (s, ev) => SwitchAccountFromTray(accId, gLabel, accName);
+                            if (a.ContainsKey("desktopSwitch") && Convert.ToBoolean(a["desktopSwitch"]))
+                                aItem.Click += (s, ev) => Program.OpenAppWindow(_appRoot, _port, false, accId);
+                            else aItem.Click += (s, ev) => SwitchAccountFromTray(accId, gLabel, accName);
                             gMenu.DropDownItems.Add(aItem);
                         }
                     }

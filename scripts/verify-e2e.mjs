@@ -1,14 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import { spawn, execFileSync } from 'node:child_process';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(APP_ROOT, 'data');
+const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'mita-e2e-'));
+const DATA_DIR = path.join(TMP_ROOT, 'data');
 const ACCOUNTS_DIR = path.join(DATA_DIR, 'accounts');
-const TMP_ROOT = path.join(DATA_DIR, '_e2e_v31');
 const CODEX_HOME = path.join(TMP_ROOT, 'codex');
 const CLAUDE_HOME = path.join(TMP_ROOT, 'claude');
 
@@ -18,17 +19,10 @@ function makeFakeJwt(payloadObj) {
   return `${hdr}.${pay}.sig`;
 }
 
-fs.rmSync(TMP_ROOT, { recursive: true, force: true });
 fs.mkdirSync(path.join(CODEX_HOME, 'sessions', '2026', '12', '31'), { recursive: true });
 fs.mkdirSync(CLAUDE_HOME, { recursive: true });
 
-// Clean slate for deterministic E2E test
-fs.rmSync(ACCOUNTS_DIR, { recursive: true, force: true });
-fs.rmSync(path.join(DATA_DIR, 'settings.json'), { force: true });
-fs.rmSync(path.join(DATA_DIR, 'switch-history.json'), { force: true });
-fs.rmSync(path.join(DATA_DIR, 'gateway-logs.jsonl'), { force: true });
-
-// Seed sandboxed Codex OAuth auth.json with synthetic JWT claims + official local session rate_limits
+// Unrelated CLI sessions must not produce an official quota.
 const syntheticIdToken = makeFakeJwt({
   email: 'real-user@example.com',
   sub: 'user_abc123',
@@ -74,13 +68,15 @@ const mockUpstream = http.createServer((req, res) => {
 await new Promise(r => mockUpstream.listen(18997, '127.0.0.1', r));
 
 const srv = spawn(process.execPath, [path.join(APP_ROOT, 'src', 'server.mjs')], {
-  env: { ...process.env, MITA_COCKPIT_PORT: '18956', MITA_CODEX_HOME: CODEX_HOME, MITA_CLAUDE_HOME: CLAUDE_HOME },
+  env: { ...process.env, MITA_COCKPIT_DATA_DIR: DATA_DIR, MITA_COCKPIT_PORT: '18956', MITA_CODEX_HOME: CODEX_HOME, MITA_CLAUDE_HOME: CLAUDE_HOME },
   stdio: 'pipe'
 });
 
 async function waitHealth() {
   for (let i = 0; i < 40; i++) {
-    try { const r = await fetch('http://127.0.0.1:18956/api/health'); if (r.ok) return await r.json(); } catch {}
+    const file = path.join(DATA_DIR, 'active-port.txt');
+    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') !== '18956') throw new Error('Test port is busy');
+    if (fs.existsSync(file)) try { const r = await fetch('http://127.0.0.1:18956/api/health'); if (r.ok) return await r.json(); } catch {}
     await new Promise(r => setTimeout(r, 150));
   }
   throw new Error('Server timeout');
@@ -89,13 +85,16 @@ async function waitHealth() {
 try {
   await waitHealth();
 
-  // 1. CRITICAL: Fresh install MUST have ZERO fake accounts & DPAPI master key protection!
   const initialBoot = await (await fetch('http://127.0.0.1:18956/api/bootstrap')).json();
   const initialAccountCount = initialBoot.accounts.length;
   const masterKeyDisk = fs.readFileSync(path.join(DATA_DIR, '.vault.key'), 'utf8').trim();
-  const dpapiMasterKeySealed = Boolean(initialBoot.vaultSecurity?.dpapiEnabled) && masterKeyDisk.startsWith('dpapi:');
+  const masterKeySealed = initialBoot.vaultSecurity?.algorithm === 'AES-256-GCM' && masterKeyDisk.startsWith('v2-local:');
 
-  // 2. Import local Codex OAuth from sandbox -> verify real JWT email/plan/sub & real session rate_limits (5h=0%, Weekly=40%)!
+  // Keep synthetic identities off the network. The local test server rejects CONNECT.
+  await fetch('http://127.0.0.1:18956/api/settings/network', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:18997' })
+  });
   const impCodex = await (await fetch('http://127.0.0.1:18956/api/import/cli', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ kind: 'codex', name: '' })
@@ -170,7 +169,7 @@ try {
 
   const checks = {
     initialAccountCount,
-    dpapiMasterKeySealed,
+    masterKeySealed,
     codexImportedEmail: impCodex.item.name,
     codexPlanTag: impCodex.item.planTag,
     codexSubUntil: impCodex.item.subscriptionUntil,
@@ -190,11 +189,12 @@ try {
 
   if (
     checks.initialAccountCount !== 0 ||
-    !checks.dpapiMasterKeySealed ||
+    !checks.masterKeySealed ||
     checks.codexImportedEmail !== 'real-user@example.com' ||
     checks.codexPlanTag !== 'PLUS' ||
-    checks.codexReal5hPct !== 0 ||
-    checks.codexRealWeeklyPct !== 40 ||
+    checks.codexReal5hPct !== null ||
+    checks.codexRealWeeklyPct !== null ||
+    checks.codexQuotaSource !== 'error' ||
     !checks.canonicalUpsertOk ||
     !checks.switchOutCaptureOk ||
     !checks.encryptedNoPlaintext ||
@@ -210,15 +210,9 @@ try {
   await fetch('http://127.0.0.1:18956/api/gateway/stop', { method: 'POST' });
   await fetch('http://127.0.0.1:18956/api/shutdown', { method: 'POST' });
   await new Promise(r => setTimeout(r, 300));
-  console.log('ALL V3.2 DPAPI + UPSERT + SWITCH-OUT SYNC ASSERTIONS PASSED!');
+  console.log('ALL LOCAL VAULT + UPSERT + SWITCH-OUT SYNC ASSERTIONS PASSED!');
 } finally {
   mockUpstream.close();
   try { srv.kill(); } catch {}
-  fs.rmSync(TMP_ROOT, { recursive: true, force: true });
-  fs.rmSync(ACCOUNTS_DIR, { recursive: true, force: true });
-  fs.rmSync(path.join(DATA_DIR, 'settings.json'), { force: true });
-  fs.rmSync(path.join(DATA_DIR, 'switch-history.json'), { force: true });
-  fs.rmSync(path.join(DATA_DIR, 'gateway-logs.jsonl'), { force: true });
-  fs.rmSync(path.join(DATA_DIR, 'cli-backups'), { recursive: true, force: true });
-  fs.mkdirSync(path.join(DATA_DIR, 'cli-backups'), { recursive: true });
+  fs.rmSync(TMP_ROOT, { recursive: true, force: true, maxRetries: 3 });
 }

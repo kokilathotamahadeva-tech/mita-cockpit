@@ -25,9 +25,9 @@ export function getAppVersion() {
   if (cachedVersion) return cachedVersion;
   try {
     const pkg = safeJsonParse(fs.readFileSync(PKG_PATH, 'utf8'));
-    cachedVersion = String(pkg.version || '3.2.0').trim();
+    cachedVersion = String(pkg.version || '3.2.3').trim();
   } catch {
-    cachedVersion = '3.2.0';
+    cachedVersion = '3.2.3';
   }
   return cachedVersion;
 }

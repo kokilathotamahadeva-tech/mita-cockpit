@@ -1,6 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot 'build-bridge.ps1')
 $LauncherDir = Join-Path $Root 'launcher'
 $IconFile = Join-Path $LauncherDir 'cockpit.ico'
 $ManifestFile = Join-Path $LauncherDir 'app.manifest'

@@ -1202,3 +1202,32 @@ body.crazy-micro-tear {
   position: absolute; inset: 0; pointer-events: none;
   background: repeating-linear-gradient(0deg, rgba(255,255,255,0.03) 0px, rgba(255,255,255,0.03) 1px, transparent 1px, transparent 3px);
 }
+
+.modal-card:has(#desktopSwitch) { display:flex; flex-direction:column; max-height:94vh; max-width:615px; }
+.modal-card:has(#desktopSwitch) .modal-body { min-height:0; padding:16px 24px; }
+.modal-card:has(#desktopSwitch) .modal-foot { flex-wrap:wrap; }
+.modal-card:has(#desktopSwitch) [hidden] { display:none; }
+#desktopSwitch { font-size:14px; }
+.switch-target, .switch-progress { display:flex; align-items:center; gap:10px; color:var(--text-secondary); }
+.switch-target strong { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+.switch-target svg { color:var(--blue); }
+.switch-quota { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:13px; color:var(--text-secondary); margin-top:12px; }
+.switch-quota .exhausted { color:var(--red); font-weight:600; }
+#switchHint { padding:10px 13px; color:var(--blue-hover); background:var(--blue-soft); border-radius:10px; font-size:13px; line-height:1.65; }
+.switch-progress { justify-content:space-between; margin:15px 0 9px; }
+#switchMeter { width:100%; height:8px; appearance:none; border:0; display:block; }
+#switchMeter::-webkit-progress-bar { background:var(--btn-soft); border-radius:10px; }
+#switchMeter::-webkit-progress-value { background:var(--blue); border-radius:10px; transition:width .25s; }
+#switchSteps { list-style:none; padding:16px 0 0; border-top:1px solid var(--border); margin:18px 0 0; }
+#switchSteps li { display:grid; grid-template-columns:26px 1fr auto; gap:5px 12px; align-items:center; position:relative; color:var(--text-muted); padding-bottom:12px; font-size:12px; }
+#switchSteps li:last-child { padding-bottom:0; }
+#switchSteps li:not(:last-child)::before { content:''; position:absolute; width:1px; left:12px; top:26px; bottom:0; background:var(--border); }
+#switchSteps b { display:grid; place-items:center; border-radius:50%; width:25px; height:25px; background:var(--btn-soft); border:1px solid var(--border); }
+#switchSteps strong { font-size:14px; color:var(--text-secondary); }
+#switchSteps small { grid-column:2/-1; font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+#switchSteps .done { color:var(--green); }
+#switchSteps .done small { color:var(--text-secondary); }
+#switchSteps .running { color:var(--blue); }
+#switchSteps .failed { color:var(--red); }
+#switchSteps li:is(.running,.done,.failed) b { border-color:currentColor; }
+#switchSteps .running strong { color:var(--text); }

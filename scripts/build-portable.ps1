@@ -21,7 +21,7 @@ $PkgPath = Join-Path $AppRoot 'package.json'
 $PkgJson = Get-Content -LiteralPath $PkgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($Version)) {
   $Version = [string]$PkgJson.version
-} else {
+} elseif ($Version -ne $PkgJson.version) {
   $PkgJson.version = $Version
   [System.IO.File]::WriteAllText($PkgPath, ($PkgJson | ConvertTo-Json -Depth 10), [System.Text.UTF8Encoding]::new($false))
 }

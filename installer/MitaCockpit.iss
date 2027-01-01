@@ -2,7 +2,7 @@
 ; User-space install (PrivilegesRequired=lowest), standard non-solid LZMA2 for clean AV compatibility.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "3.2.0"
+  #define MyAppVersion "3.2.3"
 #endif
 
 #ifndef SourceBundleDir
@@ -45,11 +45,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 AppMutex=Local\MitaCockpit_DesktopMutex_v1
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion=3.2.0.0
+VersionInfoVersion=3.2.3.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=3.2.0.0
+VersionInfoProductVersion=3.2.3.0
 VersionInfoProductTextVersion={#MyAppVersion}
 
 [Languages]
